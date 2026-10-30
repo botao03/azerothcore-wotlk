@@ -1,0 +1,17 @@
+[worldserver]
+# Generated from the local gameplay configuration; credentials and machine paths removed.
+BotMinds.Enable = 1
+BotMinds.ApiHost = "maas.qianwenaiapi.com"
+BotMinds.ApiPath = "/compatible-mode/v1/chat/completions"
+BotMinds.Model = "qwen3.8-flash"
+BotMinds.ApiKeyFile = "@WEBSITE_ROOT@/state/playerbots-ai.json"
+BotMinds.MemoryFile = "@SERVER_ROOT@/run/bot-minds-memory.json"
+BotMinds.TimeoutSec = 10
+BotMinds.MaxCallsPerMinute = 30
+BotMinds.PerPlayerCooldownSec = 2
+BotMinds.MaxQueue = 16
+BotMinds.MaxTokens = ""
+BotMinds.MaxReplyChars = 80
+BotMinds.HistoryTurns = 4
+BotMinds.MaxConversations = 256
+BotMinds.CommandPrefix = "!"

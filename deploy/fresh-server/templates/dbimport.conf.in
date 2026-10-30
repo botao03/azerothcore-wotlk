@@ -1,0 +1,26 @@
+# Generated from the local gameplay configuration; credentials and machine paths removed.
+LogsDir = "@SERVER_ROOT@/logs"
+SourceDirectory = "@SOURCE_ROOT@"
+MySQLExecutable = "@MYSQL_EXECUTABLE@"
+TempDir = ""
+LoginDatabaseInfo = "@DB_HOST@;@DB_PORT@;@DB_USER@;@DB_PASSWORD@;@DB_PREFIX@_auth"
+WorldDatabaseInfo = "@DB_HOST@;@DB_PORT@;@DB_USER@;@DB_PASSWORD@;@DB_PREFIX@_world"
+CharacterDatabaseInfo = "@DB_HOST@;@DB_PORT@;@DB_USER@;@DB_PASSWORD@;@DB_PREFIX@_characters"
+Database.Reconnect.Seconds = 5
+Database.Reconnect.Attempts = 5
+LoginDatabase.WorkerThreads = 1
+WorldDatabase.WorkerThreads = 1
+CharacterDatabase.WorkerThreads = 1
+LoginDatabase.SynchThreads = 1
+WorldDatabase.SynchThreads = 1
+CharacterDatabase.SynchThreads = 1
+Updates.EnableDatabases = 7
+Updates.AllowedModules = "all"
+Updates.AutoSetup = 1
+Updates.Redundancy = 1
+Updates.ArchivedRedundancy = 0
+Updates.AllowRehash = 1
+Updates.CleanDeadRefMaxCount = 3
+Appender.Console = 1,5,0,"1 9 3 6 5 8"
+Appender.DBImport = 2,5,0,DBImport.log,w
+Logger.root = 4,Console DBImport
