@@ -6,6 +6,7 @@
 /conf/*
 !/conf/dist
 /modules/*
+!/modules/mod-bot-minds/
 !/modules/*.md
 !/modules/*.sh
 !/modules/CMakeLists.txt

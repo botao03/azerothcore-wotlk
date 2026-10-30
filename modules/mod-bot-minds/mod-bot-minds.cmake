@@ -1,0 +1,6 @@
+if(TARGET modules)
+  find_package(OpenSSL REQUIRED)
+  target_include_directories(modules PRIVATE "${CMAKE_CURRENT_LIST_DIR}/deps")
+  target_compile_definitions(modules PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+  target_link_libraries(modules PRIVATE OpenSSL::SSL OpenSSL::Crypto threads)
+endif()

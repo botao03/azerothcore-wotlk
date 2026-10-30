@@ -1,0 +1,26 @@
+[worldserver]
+
+# Opt-in human-to-playerbot whispers. No gameplay commands are executed.
+BotMinds.Enable = 0
+
+# OpenAI-compatible HTTPS endpoint. API keys are read only by the network worker.
+BotMinds.ApiHost = "maas.qianwenaiapi.com"
+BotMinds.ApiPath = "/compatible-mode/v1/chat/completions"
+BotMinds.Model = "qwen3.8-flash"
+
+# Relative paths resolve from the worldserver configuration directory.
+# The Playerbot website stores a private JSON object containing api_key here.
+# Changes are read on each request; no restart is required to rotate the key.
+BotMinds.ApiKeyFile = "../website/state/playerbots-ai.json"
+BotMinds.MemoryFile = "../run/bot-minds-memory.json"
+
+# Joined, single network worker; bounded queues and per-bot request serialization.
+BotMinds.TimeoutSec = 10
+BotMinds.MaxCallsPerMinute = 30
+BotMinds.PerPlayerCooldownSec = 2
+BotMinds.MaxQueue = 16
+BotMinds.MaxTokens = 512
+BotMinds.MaxReplyChars = 80
+BotMinds.HistoryTurns = 4
+BotMinds.MaxConversations = 256
+BotMinds.CommandPrefix = "!"

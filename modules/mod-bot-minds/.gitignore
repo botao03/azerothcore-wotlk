@@ -1,0 +1,3 @@
+*.conf
+*.json
+!deps/nlohmann/json.hpp
