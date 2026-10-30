@@ -20,6 +20,7 @@
  */
 
 #include "LFGScripts.h"
+#include "InstanceExitCleanup.h"
 #include "Group.h"
 #include "LFGMgr.h"
 #include "ObjectAccessor.h"
@@ -207,6 +208,9 @@ namespace lfg
         LOG_DEBUG("lfg", "LFGScripts::OnRemoveMember [{}]: remove [{}] Method: {} Kicker: [{}] Reason: {}",
             gguid.ToString(), guid.ToString(), method, kicker.ToString(), (reason ? reason : ""));
 
+        Player* removedPlayer = ObjectAccessor::FindConnectedPlayer(guid);
+        bool cleanup = removedPlayer &&
+            removedPlayer->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key);
         bool isLFG = group->isLFGGroup();
         LfgState state = sLFGMgr->GetState(gguid);
         uint32 dungeonId = sLFGMgr->GetDungeon(gguid, false);
@@ -234,7 +238,7 @@ namespace lfg
         if (!isLFG)
             return;
 
-        if (state != LFG_STATE_FINISHED_DUNGEON && group) // Need more players to finish the dungeon
+        if (!cleanup && state != LFG_STATE_FINISHED_DUNGEON && group) // Need more players to finish the dungeon
         {
             if (Player* leader = ObjectAccessor::FindConnectedPlayer(sLFGMgr->GetLeader(gguid)))
             {
@@ -246,7 +250,7 @@ namespace lfg
         if (Player* player = ObjectAccessor::FindConnectedPlayer(guid))
         {
             // xinef: fixed dungeon deserter
-            if (method != GROUP_REMOVEMETHOD_KICK_LFG && state != LFG_STATE_FINISHED_DUNGEON &&
+            if (!cleanup && method != GROUP_REMOVEMETHOD_KICK_LFG && state != LFG_STATE_FINISHED_DUNGEON &&
                     player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN) && players >= LFG_GROUP_KICK_VOTES_NEEDED &&
                     sWorld->getBoolConfig(CONFIG_LFG_CAST_DESERTER))
             {

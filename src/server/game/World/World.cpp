@@ -1157,6 +1157,8 @@ void World::Update(uint32 diff)
     {
         _timers[WUPDATE_5_SECS].Reset();
 
+        sGroupMgr->UpdateOfflineGroups();
+
         // moved here from HandleCharEnumOpcode
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_EXPIRED_BANS);
         CharacterDatabase.Execute(stmt);

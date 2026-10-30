@@ -229,17 +229,16 @@ public:
 
     static bool HandleResetTalentsCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
     {
-        Player* targetPlayer = nullptr;
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
 
-        if (target)
-        {
-            targetPlayer = target->GetConnectedPlayer();
-        }
-        else
+        if (!target)
         {
             handler->SendErrorMessage(LANG_NO_CHAR_SELECTED);
             return false;
         }
+
+        Player* targetPlayer = target->GetConnectedPlayer();
 
         if (targetPlayer)
         {

@@ -24,6 +24,7 @@
 #include "GameTime.h"
 #include "GroupMgr.h"
 #include "InstanceSaveMgr.h"
+#include "InstanceExitCleanup.h"
 #include "LFG.h"
 #include "LFGMgr.h"
 #include "Log.h"
@@ -42,6 +43,28 @@
 #include "WorldSession.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+
+namespace
+{
+// Keep a server evacuation from taking the normal disband path that deletes instance state.
+class InstanceCleanupGroupScope
+{
+public:
+    InstanceCleanupGroupScope(Group const* group, Player* player) : _previous(_group)
+    {
+        if (player && player->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key))
+            _group = group;
+    }
+
+    ~InstanceCleanupGroupScope() { _group = _previous; }
+
+    static bool IsActive(Group const* group) { return _group == group; }
+
+private:
+    Group const* _previous;
+    static inline thread_local Group const* _group = nullptr;
+};
+}
 
 Roll::Roll(ObjectGuid _guid, LootItem const& li) : itemGUID(_guid), itemid(li.itemid),
     itemRandomPropId(li.randomPropertyId), itemRandomSuffix(li.randomSuffix), itemCount(li.count),
@@ -628,6 +651,7 @@ void Group::AddMemberWithGuid(ObjectGuid guid)
 
 bool Group::RemoveMember(ObjectGuid guid, RemoveMethod const& method /*= GROUP_REMOVEMETHOD_DEFAULT*/, ObjectGuid kicker /*= ObjectGuid::Empty*/, char const* reason /*= nullptr*/)
 {
+    InstanceCleanupGroupScope cleanup(this, ObjectAccessor::FindConnectedPlayer(guid));
     BroadcastGroupUpdate();
 
     // LFG group vote kick handled in scripts
@@ -732,7 +756,7 @@ bool Group::RemoveMember(ObjectGuid guid, RemoveMethod const& method /*= GROUP_R
         }
 
         _homebindIfInstance(player);
-        if (!isBGGroup() && !isBFGroup())
+        if (!isBGGroup() && !isBFGroup() && !InstanceCleanupGroupScope::IsActive(this))
             Player::ResetInstances(guid, INSTANCE_RESET_GROUP_LEAVE, false);
 
         sScriptMgr->OnGroupRemoveMember(this, guid, method, kicker, reason);
@@ -839,7 +863,7 @@ void Group::ForcedDisband(bool hideDestroy /* = false */)
         }
 
         _homebindIfInstance(player);
-        if (!isBGGroup() && !isBFGroup())
+        if (!isBGGroup() && !isBFGroup() && !InstanceCleanupGroupScope::IsActive(this))
             Player::ResetInstances(citr->guid, INSTANCE_RESET_GROUP_LEAVE, false);
 
         if (!player)
@@ -907,7 +931,8 @@ void Group::ForcedDisband(bool hideDestroy /* = false */)
     }
 
     // Cleaning up instance saved data for gameobjects when a group is disbanded
-    sInstanceSaveMgr->DeleteInstanceSavedData(instanceId);
+    if (!InstanceCleanupGroupScope::IsActive(this))
+        sInstanceSaveMgr->DeleteInstanceSavedData(instanceId);
 
     sGroupMgr->RemoveGroup(this);
     delete this;
@@ -2691,6 +2716,8 @@ Group::Rolls::iterator Group::GetRoll(ObjectGuid Guid)
 
 void Group::LinkMember(GroupReference* pRef)
 {
+    if (!isBGGroup() && !isBFGroup())
+        sGroupMgr->ResetOfflineTimer(GetGUID());
     m_memberMgr.insertFirst(pRef);
 }
 

@@ -433,6 +433,20 @@ public:
     BattlegroundSA();
     ~BattlegroundSA() override;
 
+    TeamId GetAttackerTeam() const { return Attackers; }
+    BG_SA_GateState GetGateState(uint32 gate) const
+    {
+        ASSERT(gate <= BG_SA_ANCIENT_GATE);
+        return GateStatus[gate];
+    }
+    TeamId GetGraveyardOwner(BG_SA_Graveyards graveyard) const
+    {
+        ASSERT(graveyard < BG_SA_MAX_GY);
+        return GraveyardStatus[graveyard];
+    }
+    bool IsRoundInProgress() const { return Status == BG_SA_ROUND_ONE || Status == BG_SA_ROUND_TWO; }
+    bool CanCaptureObject(uint32 object) { return CanInteractWithObject(object); }
+
     /**
      * \brief Called every time for update battle data
      * -Update timer

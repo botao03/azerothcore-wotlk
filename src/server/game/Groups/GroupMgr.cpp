@@ -20,6 +20,8 @@
 #include "DBCStores.h"
 #include "InstanceSaveMgr.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
+#include "TC9Sidecar.h"
 #include "World.h"
 
 GroupMgr::GroupMgr()
@@ -93,12 +95,71 @@ Group* GroupMgr::GetGroupByGUID(ObjectGuid::LowType groupId) const
 
 void GroupMgr::AddGroup(Group* group)
 {
+    ResetOfflineTimer(group->GetGUID());
     GroupStore[group->GetGUID().GetCounter()] = group;
 }
 
 void GroupMgr::RemoveGroup(Group* group)
 {
+    ResetOfflineTimer(group->GetGUID());
     GroupStore.erase(group->GetGUID().GetCounter());
+}
+
+void GroupMgr::ResetOfflineTimer(ObjectGuid groupGuid)
+{
+    _offlineGroups.erase(groupGuid);
+}
+
+void GroupMgr::UpdateOfflineGroups()
+{
+    uint32 const timeoutMinutes = sWorld->getIntConfig(CONFIG_GROUP_OFFLINE_DISBAND_TIME);
+    // Cluster groups are owned by the group service, not this worldserver.
+    if (!timeoutMinutes || sToCloud9Sidecar->ClusterModeEnabled())
+    {
+        _offlineGroups.clear();
+        return;
+    }
+
+    TimePoint const now = std::chrono::steady_clock::now();
+    std::vector<ObjectGuid::LowType> expiredGroups;
+    for (auto const& [groupId, group] : GroupStore)
+    {
+        if (group->isBGGroup() || group->isBFGroup())
+            continue;
+
+        bool hasOnlineMember = false;
+        for (auto const& member : group->GetMemberSlots())
+        {
+            // Include bots and players transferring between maps, even outside the world.
+            if (ObjectAccessor::FindConnectedPlayer(member.guid))
+            {
+                hasOnlineMember = true;
+                break;
+            }
+        }
+
+        if (hasOnlineMember)
+        {
+            ResetOfflineTimer(group->GetGUID());
+            continue;
+        }
+
+        auto [itr, inserted] = _offlineGroups.try_emplace(group->GetGUID(), now);
+        if (!inserted && std::chrono::duration_cast<Minutes>(now - itr->second).count() >= timeoutMinutes)
+            expiredGroups.push_back(groupId);
+    }
+
+    // Disband removes groups from GroupStore and invokes scripts; resolve each id again.
+    for (ObjectGuid::LowType groupId : expiredGroups)
+    {
+        Group* group = GetGroupByGUID(groupId);
+        if (!group || !_offlineGroups.contains(group->GetGUID()))
+            continue;
+
+        LOG_INFO("group", "Disbanding {} after all members were offline for {} minutes",
+            group->GetGUID().ToString(), timeoutMinutes);
+        group->Disband();
+    }
 }
 
 void GroupMgr::LoadGroups()

@@ -3288,6 +3288,17 @@ Rate.RepairCost = 1
 LeaveGroupOnLogout.Enabled = 0
 
 #
+#    Group.OfflineDisbandTime
+#        Description: Disband parties and raids after all members have been offline for this many minutes.
+#                     Online bots count as online members. Any member reconnecting resets the timer.
+#                     Checked every 5 seconds; timers restart when the server restarts.
+#                     Does not affect battleground/battlefield groups or groups managed by cluster mode.
+#        Default:     5 - (Minutes, 0 disables automatic disbanding)
+#
+
+Group.OfflineDisbandTime = 5
+
+#
 #    Group.Raid.LevelRestriction
 #
 #        Description: The Group members need to the same, or higher level than the specified value.

@@ -18,6 +18,7 @@
 #ifndef _GROUPMGR_H
 #define _GROUPMGR_H
 
+#include "Duration.h"
 #include "Group.h"
 
 class GroupMgr
@@ -40,12 +41,15 @@ public:
     void LoadGroups();
     void AddGroup(Group* group);
     void RemoveGroup(Group* group);
+    void UpdateOfflineGroups();
+    void ResetOfflineTimer(ObjectGuid groupGuid);
 
 protected:
     typedef std::vector<bool> GroupIds;
     GroupIds            _groupIds;
     ObjectGuid::LowType _nextGroupId;
     GroupContainer      GroupStore;
+    std::map<ObjectGuid, TimePoint> _offlineGroups;
 };
 
 #define sGroupMgr GroupMgr::instance()

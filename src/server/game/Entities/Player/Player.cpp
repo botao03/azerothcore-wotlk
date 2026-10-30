@@ -16,6 +16,7 @@
  */
 
 #include "Player.h"
+#include "InstanceExitCleanup.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "AreaDefines.h"
@@ -1691,7 +1692,7 @@ void Player::ProcessDelayedOperations()
         SaveToDB(false, false);
 
     if ((m_DelayedOperations & DELAYED_SPELL_CAST_DESERTER)
-        && !GetAura(26013))
+        && !CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key) && !GetAura(26013))
             CastSpell(this, 26013, true);
 
     if (m_DelayedOperations & DELAYED_BG_MOUNT_RESTORE)
@@ -11514,7 +11515,8 @@ void Player::LeaveBattleground(Battleground* bg)
         return;
 
     // Deserter tracker - leave BG
-    if (bg->isBattleground() && (bg->GetStatus() == STATUS_IN_PROGRESS || bg->GetStatus() == STATUS_WAIT_JOIN))
+    if (!CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key) && bg->isBattleground() &&
+        (bg->GetStatus() == STATUS_IN_PROGRESS || bg->GetStatus() == STATUS_WAIT_JOIN))
     {
         if (sWorld->getBoolConfig(CONFIG_BATTLEGROUND_TRACK_DESERTERS))
         {
@@ -11526,7 +11528,8 @@ void Player::LeaveBattleground(Battleground* bg)
         sScriptMgr->OnPlayerBattlegroundDesertion(this, BG_DESERTION_TYPE_LEAVE_BG);
     }
 
-    if (bg->isArena() && (bg->GetStatus() == STATUS_IN_PROGRESS || bg->GetStatus() == STATUS_WAIT_JOIN))
+    if (!CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key) && bg->isArena() &&
+        (bg->GetStatus() == STATUS_IN_PROGRESS || bg->GetStatus() == STATUS_WAIT_JOIN))
         sScriptMgr->OnPlayerBattlegroundDesertion(this, ARENA_DESERTION_TYPE_LEAVE_BG);
 
     // xinef: reset corpse reclaim time
