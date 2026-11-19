@@ -74,6 +74,7 @@ namespace lfg
 
     uint8 LfgGroupData::RemovePlayer(ObjectGuid guid)
     {
+        m_RandomQueuedPlayers.erase(guid);
         LfgGuidSet::iterator it = m_Players.find(guid);
         if (it != m_Players.end())
             m_Players.erase(it);
@@ -83,6 +84,7 @@ namespace lfg
     void LfgGroupData::RemoveAllPlayers()
     {
         m_Players.clear();
+        m_RandomQueuedPlayers.clear();
     }
 
     void LfgGroupData::SetLeader(ObjectGuid guid)

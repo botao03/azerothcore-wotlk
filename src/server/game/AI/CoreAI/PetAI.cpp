@@ -16,6 +16,7 @@
  */
 
 #include "PetAI.h"
+#include "BattlegroundSA.h"
 #include "CharmInfo.h"
 #include "Creature.h"
 #include "Errors.h"
@@ -147,7 +148,7 @@ bool PetAI::_canMeleeAttack()
 
 void PetAI::UpdateAI(uint32 diff)
 {
-    if (!me->IsAlive() || !me->GetCharmInfo())
+    if (!me->IsAlive() || !me->GetCharmInfo() || BattlegroundSA::IsCombatPaused(me->FindMap()))
         return;
 
     Unit* owner = me->GetCharmerOrOwner();

@@ -16,6 +16,7 @@
  */
 
 #include "LFGMgr.h"
+#include "AreaDefines.h"
 #include "BattlegroundMgr.h"
 #include "Chat.h"
 #include "CharacterCache.h"
@@ -26,11 +27,14 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupMgr.h"
+#include "InstanceExitCleanup.h"
 #include "InstanceSaveMgr.h"
+#include "InstanceScript.h"
 #include "LFGGroupData.h"
 #include "LFGPlayerData.h"
 #include "LFGQueue.h"
 #include "Language.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
@@ -40,6 +44,7 @@
 #include "SocialMgr.h"
 #include "SpellAuras.h"
 #include "WorldSession.h"
+#include <algorithm>
 
 namespace lfg
 {
@@ -362,6 +367,24 @@ namespace lfg
         {
             time_t currTime = GameTime::GetGameTime().count();
 
+            for (auto itr = _dungeonReplacementTransfers.begin(); itr != _dungeonReplacementTransfers.end();)
+            {
+                auto current = itr++;
+                ObjectGuid guid = current->first;
+                Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+                if (!player)
+                {
+                    if (current->second.bot && GetState(current->second.bot) == LFG_STATE_PROPOSAL)
+                        SetState(current->second.bot, LFG_STATE_NONE);
+                    _dungeonReplacementTransfers.erase(current);
+                    continue;
+                }
+
+                time_t started = player->GetSemaphoreTeleportFar();
+                if (!started || currTime - started >= LFG_TIME_PROPOSAL || !CheckDungeonReplacementTransfer(player))
+                    CancelDungeonReplacementTransfer(player);
+            }
+
             // Remove obsolete role checks
             for (LfgRoleCheckContainer::iterator it = RoleChecksStore.begin(); it != RoleChecksStore.end();)
             {
@@ -388,7 +411,18 @@ namespace lfg
             for (LfgProposalContainer::iterator it = ProposalsStore.begin(); it != ProposalsStore.end();)
             {
                 LfgProposalContainer::iterator itRemove = it++;
-                if (itRemove->second.cancelTime < currTime)
+                LfgProposal const& proposal = itRemove->second;
+                if (proposal.IsInProgressOffer())
+                {
+                    auto group = GroupsStore.find(proposal.group);
+                    if (group == GroupsStore.end() || group->second.GetOldState() != LFG_STATE_DUNGEON ||
+                        group->second.GetDungeon() != proposal.dungeonId)
+                    {
+                        RemoveProposal(itRemove, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+                        continue;
+                    }
+                }
+                if (proposal.cancelTime <= currTime)
                     RemoveProposal(itRemove, LFG_UPDATETYPE_PROPOSAL_FAILED);
             }
 
@@ -414,6 +448,7 @@ namespace lfg
 
             // Cleanup expired dungeon cooldowns
             CleanupDungeonCooldowns();
+            UpdateDungeonReplacementQueue(currTime);
         }
         else if (task == 1)
         {
@@ -436,11 +471,17 @@ namespace lfg
         {
             if (lastProposalId != m_lfgProposalId)
             {
-                // pussywizard: only one proposal can be created in World::Update (during maps update), and it has id == m_lfgProposalId, so try to find only that one, dunno why for loop here xD
-                for (LfgProposalContainer::const_iterator itProposal = ProposalsStore.find(m_lfgProposalId); itProposal != ProposalsStore.end(); ++itProposal)
+                // Matching creates at most one new proposal per update.
+                if (auto itProposal = ProposalsStore.find(m_lfgProposalId); itProposal != ProposalsStore.end())
                 {
                     uint32 proposalId = itProposal->first;
-                    LfgProposal& proposal = ProposalsStore[proposalId];
+                    LfgProposal& proposal = itProposal->second;
+
+                    for (ObjectGuid bot : proposal.queuedBotsReplaced)
+                    {
+                        SetState(bot, LFG_STATE_PROPOSAL);
+                        SendLfgUpdatePlayer(bot, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
+                    }
 
                     ObjectGuid guid;
                     for (LfgProposalPlayerContainer::const_iterator itPlayers = proposal.players.begin(); itPlayers != proposal.players.end(); ++itPlayers)
@@ -630,29 +671,8 @@ namespace lfg
         }
 
         LfgState state = GetState(gguid);
-        switch (state)
-        {
-            case LFG_STATE_ROLECHECK: // if joining again during rolecheck (eg. many players clicked continue inside instance)
-                if (gguid.IsGroup())
-                    UpdateRoleCheck(gguid); // abort role check and remove from RoleChecksStore
-                break;
-            case LFG_STATE_QUEUED: // joining again while in a queue
-                {
-                    LFGQueue& queue = GetQueue(gguid);
-                    queue.RemoveFromQueue(gguid);
-                }
-                break;
-            case LFG_STATE_PROPOSAL: // if joining again during proposal
-                joinData.result = LFG_JOIN_INTERNAL_ERROR;
-                break;
-            /*case LFG_STATE_FINISHED_DUNGEON:
-                if (grp && grp->isLFGGroup())
-                    joinData.result = LFG_JOIN_PARTY_NOT_MEET_REQS;
-                break;
-            */
-            default:
-                break;
-        }
+        if (state == LFG_STATE_PROPOSAL)
+            joinData.result = LFG_JOIN_INTERNAL_ERROR;
 
         // Check if all dungeons are valid
         bool isRaid = false;
@@ -813,8 +833,6 @@ namespace lfg
             return;
         }
 
-        SetComment(guid, comment);
-
         if (isRaid)
         {
             if (grp)
@@ -823,6 +841,18 @@ namespace lfg
                 roles &= (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE);
             if (!roles)
                 return;
+        }
+
+        if (state == LFG_STATE_ROLECHECK && grp)
+            UpdateRoleCheck(gguid);
+        else if (state == LFG_STATE_QUEUED)
+            GetQueue(gguid).RemoveFromQueue(gguid);
+
+        _waitingForDungeonReplacement.erase(guid);
+        SetComment(guid, comment);
+
+        if (isRaid)
+        {
             JoinRaidBrowser(player, roles, dungeons, comment);
             SetState(guid, LFG_STATE_RAIDBROWSER);
             SendRaidBrowserJoinedPacket(player, dungeons, comment);
@@ -885,6 +915,14 @@ namespace lfg
             player->GetSession()->SendLfgUpdatePlayer(LfgUpdateData(LFG_UPDATETYPE_JOIN_QUEUE, dungeons, comment));
             SetState(guid, LFG_STATE_QUEUED);
             SetRoles(guid, roles);
+            if (!player->GetSession()->IsHeadless() && (roles & ~PLAYER_ROLE_LEADER))
+            {
+                LfgDungeonSet const& eligible = queue.GetQueueDungeons(guid);
+                if (!ProposeDungeonBotReplacement(player, roles, eligible, false) &&
+                    !ProposeDungeonBotReplacement(player, roles, eligible, true) &&
+                    !ReplaceQueuedProposalBot(player, roles, eligible))
+                    _waitingForDungeonReplacement.insert(guid);
+            }
         }
     }
 
@@ -920,20 +958,17 @@ namespace lfg
                 {
                     LFGQueue& queue = GetQueue(gguid);
                     queue.RemoveFromQueue(gguid);
-                    uint32 dungeonId = GetDungeon(gguid);
-                    SetState(gguid, LFG_STATE_NONE);
+                    bool continuingDungeon = GetOldState(gguid) == LFG_STATE_DUNGEON;
+                    LfgState nextState = continuingDungeon ? LFG_STATE_DUNGEON : LFG_STATE_NONE;
+                    if (continuingDungeon)
+                        RestoreState(gguid, "Cancel dungeon refill");
+                    else
+                        SetState(gguid, LFG_STATE_NONE);
                     LfgGuidSet const& players = GetPlayers(gguid);
                     for (LfgGuidSet::const_iterator it = players.begin(); it != players.end(); ++it)
                     {
-                        SetState(*it, LFG_STATE_NONE);
+                        SetState(*it, nextState);
                         SendLfgUpdateParty(*it, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
-                    }
-                    if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
-                    {
-                        if (group->isLFGGroup())
-                        {
-                            SetDungeon(gguid, dungeonId);
-                        }
                     }
                 }
                 else
@@ -953,10 +988,20 @@ namespace lfg
                     // Remove from Proposals
                     LfgProposalContainer::iterator it = ProposalsStore.begin();
                     ObjectGuid pguid = gguid == guid ? GetLeader(gguid) : guid;
+                    bool heldBot = false;
                     while (it != ProposalsStore.end())
                     {
+                        if (it->second.queuedBotsReplaced.erase(pguid))
+                        {
+                            GetQueue(pguid).RemoveFromQueue(pguid);
+                            SetState(pguid, LFG_STATE_NONE);
+                            heldBot = true;
+                            break;
+                        }
+
                         LfgProposalPlayerContainer::iterator itPlayer = it->second.players.find(pguid);
-                        if (itPlayer != it->second.players.end())
+                        if (itPlayer != it->second.players.end() &&
+                            (!it->second.IsInProgressOffer() || it->second.queues.front() == pguid))
                         {
                             // Mark the player/leader of group who left as didn't accept the proposal
                             itPlayer->second.accept = LFG_ANSWER_DENY;
@@ -966,8 +1011,12 @@ namespace lfg
                     }
 
                     // Remove from queue - if proposal is found, RemoveProposal will call RemoveFromQueue
-                    if (it != ProposalsStore.end())
-                        RemoveProposal(it, LFG_UPDATETYPE_PROPOSAL_DECLINED);
+                    if (!heldBot && it != ProposalsStore.end())
+                    {
+                        bool replacement = it->second.IsInProgressOffer() || !it->second.queuedBotsReplaced.empty();
+                        RemoveProposal(it, replacement ? LFG_UPDATETYPE_REMOVED_FROM_QUEUE :
+                            LFG_UPDATETYPE_PROPOSAL_DECLINED);
+                    }
                     break;
                 }
             case LFG_STATE_NONE:
@@ -1454,8 +1503,30 @@ namespace lfg
             gguid.Clear();
 
         if (pguid)
+        {
+            if (GetState(pguid) == LFG_STATE_PROPOSAL)
+            {
+                auto replacement = std::ranges::find_if(ProposalsStore, [pguid](auto const& entry)
+                {
+                    return (entry.second.IsInProgressOffer() && entry.second.queues.front() == pguid) ||
+                        entry.second.queuedBotsReplaced.contains(pguid) ||
+                        (!entry.second.queuedBotsReplaced.empty() && entry.second.players.contains(pguid));
+                });
+                if (replacement != ProposalsStore.end())
+                {
+                    if (replacement->second.queuedBotsReplaced.contains(pguid))
+                        LeaveLfg(pguid);
+                    else
+                    {
+                        replacement->second.players.at(pguid).accept = LFG_ANSWER_DENY;
+                        RemoveProposal(replacement, LFG_UPDATETYPE_REMOVED_FROM_QUEUE);
+                    }
+                }
+            }
+
             for (lfg::LfgQueueContainer::iterator itr = QueuesStore.begin(); itr != QueuesStore.end(); ++itr)
                 itr->second.RemoveFromQueue(pguid);
+        }
         if (gguid)
             for (lfg::LfgQueueContainer::iterator itr = QueuesStore.begin(); itr != QueuesStore.end(); ++itr)
                 itr->second.RemoveFromQueue(gguid);
@@ -1468,19 +1539,8 @@ namespace lfg
                 SetState(pguid, LFG_STATE_NONE);
             }
         }
-        if (gguid)
-        {
-            if (GetState(gguid) == LFG_STATE_QUEUED)
-            {
-                SetState(gguid, LFG_STATE_NONE);
-                LfgGuidSet const& players = GetPlayers(gguid);
-                for (LfgGuidSet::const_iterator it = players.begin(); it != players.end(); ++it)
-                {
-                    SetState(*it, LFG_STATE_NONE);
-                    SendLfgUpdateParty(*it, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
-                }
-            }
-        }
+        if (gguid && GetState(gguid) == LFG_STATE_QUEUED)
+            LeaveLfg(gguid);
     }
 
     /**
@@ -1501,6 +1561,7 @@ namespace lfg
 
         LfgRoleCheck& roleCheck = itRoleCheck->second;
         bool sendRoleChosen = roleCheck.state != LFG_ROLECHECK_DEFAULT && guid;
+        LfgRolesMap selectedRoles;
 
         if (!guid)
             roleCheck.state = LFG_ROLECHECK_ABORTED;
@@ -1517,6 +1578,8 @@ namespace lfg
 
             if (itRoles == roleCheck.roles.end())
             {
+                if (roleCheck.rDungeonId)
+                    selectedRoles = roleCheck.roles;
                 roleCheck.state = CheckGroupRoles(roleCheck.roles) ? LFG_ROLECHECK_FINISHED : LFG_ROLECHECK_WRONG_ROLES;
             }
         }
@@ -1558,7 +1621,8 @@ namespace lfg
         {
             SetState(gguid, LFG_STATE_QUEUED);
             LFGQueue& queue = GetQueue(gguid);
-            queue.AddQueueData(gguid, time_t(GameTime::GetGameTime().count()), roleCheck.dungeons, roleCheck.roles);
+            queue.AddQueueData(gguid, time_t(GameTime::GetGameTime().count()), roleCheck.dungeons,
+                selectedRoles.empty() ? roleCheck.roles : selectedRoles);
             RoleChecksStore.erase(itRoleCheck);
         }
         else if (roleCheck.state != LFG_ROLECHECK_INITIALITING)
@@ -1915,6 +1979,590 @@ namespace lfg
         return m_lfgProposalId;
     }
 
+    namespace
+    {
+        bool CanEnterReplacementDungeon(Player* player)
+        {
+            return player && player->IsInWorld() && !player->GetSession()->IsLoggingOut() && !player->GetGroup() &&
+                !player->GetSession()->IsSocketClosed() && !player->IsSpectator() &&
+                !player->InBattleground() && !player->IsBeingTeleported() && player->IsAlive() &&
+                !player->IsInCombat() && !player->IsFalling() && !player->HasUnitState(UNIT_STATE_JUMPING) &&
+                !player->IsMirrorTimerActive(FATIGUE_TIMER) && !player->GetVehicle() && !player->GetCharm() &&
+                !player->HasAura(LFG_SPELL_DUNGEON_DESERTER);
+        }
+
+        bool IsDungeonEntryBlocked(Map const* map, InstanceScript* instance)
+        {
+            return map->GetId() == MAP_HALLS_OF_REFLECTION && instance && instance->IsEncounterInProgress();
+        }
+
+        LfgRolesMap GetDungeonGroupRoles(Group const* group)
+        {
+            LfgRolesMap roster;
+            ObjectGuid unsetRole;
+            for (auto const& slot : group->GetMemberSlots())
+            {
+                roster.emplace(slot.guid, slot.roles);
+                if (!(slot.roles & (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE)))
+                    unsetRole = slot.guid;
+            }
+
+            // Older groups could reload with the founder's role missing from the database.
+            if (unsetRole && roster.size() == MAXGROUPSIZE)
+            {
+                LfgRolesMap assigned = roster;
+                assigned[unsetRole] = PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE;
+                if (LFGMgr::CheckGroupRoles(assigned))
+                    roster.swap(assigned);
+            }
+            return roster;
+        }
+
+        Player* FindDungeonMember(Group const* group, LFGDungeonData const& dungeon, uint32 instanceId = 0)
+        {
+            for (auto const& slot : group->GetMemberSlots())
+            {
+                Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+                if (!member || member->GetSession()->IsHeadless() || member->GetSession()->IsSocketClosed() ||
+                    member->GetSession()->IsLoggingOut() || member->IsSpectator() || member->IsGMSpectator() ||
+                    !member->IsInWorld() || member->IsBeingTeleported() || member->GetMapId() != uint32(dungeon.map) ||
+                    member->GetMap()->GetDifficulty() != Difficulty(dungeon.difficulty) ||
+                    (instanceId && member->GetInstanceId() != instanceId))
+                    continue;
+
+                auto* bind = sInstanceSaveMgr->PlayerGetBoundInstance(group->GetLeaderGUID(), dungeon.map,
+                    Difficulty(dungeon.difficulty));
+                if (bind && bind->save->GetInstanceId() == member->GetInstanceId())
+                    return member;
+            }
+            return nullptr;
+        }
+    }
+
+    void LFGMgr::UpdateDungeonReplacementQueue(time_t now)
+    {
+        if (_waitingForDungeonReplacement.empty() || now < _nextDungeonReplacementCheck)
+            return;
+
+        constexpr time_t retryInterval = 5;
+        _nextDungeonReplacementCheck = now + retryInterval;
+        for (auto itr = _waitingForDungeonReplacement.begin(); itr != _waitingForDungeonReplacement.end();)
+        {
+            auto waiting = itr++;
+            ObjectGuid guid = *waiting;
+            Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+            LfgState state = GetState(guid);
+            if (!player || player->GetGroup() || player->GetSession()->IsLoggingOut() ||
+                player->GetSession()->IsSocketClosed() || (state != LFG_STATE_QUEUED && state != LFG_STATE_PROPOSAL))
+            {
+                _waitingForDungeonReplacement.erase(waiting);
+                continue;
+            }
+            if (state == LFG_STATE_PROPOSAL)
+                continue;
+
+            LFGQueue& queue = GetQueue(guid);
+            if (!queue.HasQueueData(guid))
+            {
+                _waitingForDungeonReplacement.erase(waiting);
+                continue;
+            }
+
+            uint8 roles = GetRoles(guid);
+            LfgDungeonSet const& eligible = queue.GetQueueDungeons(guid);
+            if (ProposeDungeonBotReplacement(player, roles, eligible, false) ||
+                ProposeDungeonBotReplacement(player, roles, eligible, true) ||
+                ReplaceQueuedProposalBot(player, roles, eligible))
+                _waitingForDungeonReplacement.erase(waiting);
+        }
+    }
+
+    bool LFGMgr::ProposeDungeonBotReplacement(Player* player, uint8 roles, LfgDungeonSet const& dungeons,
+        bool allowReplacement)
+    {
+        if (!CanEnterReplacementDungeon(player))
+            return false;
+
+        ObjectGuid guid = player->GetGUID();
+        for (auto const& [groupGuid, data] : GroupsStore)
+        {
+            LfgState state = data.GetState();
+            bool queuedForRefill = state == LFG_STATE_QUEUED && data.GetOldState() == LFG_STATE_DUNGEON;
+            if ((state != LFG_STATE_DUNGEON && !queuedForRefill) || !dungeons.contains(data.GetDungeon()))
+                continue;
+
+            Group* group = sGroupMgr->GetGroupByGUID(groupGuid.GetCounter());
+            if (!group || !group->isLFGGroup() || group->isRaidGroup() ||
+                std::ranges::any_of(ProposalsStore, [groupGuid](auto const& entry)
+                {
+                    return entry.second.group == groupGuid && !entry.second.IsInProgressOffer();
+                }))
+                continue;
+
+            LFGDungeonData const* dungeon = GetLFGDungeon(data.GetDungeon());
+            Player* member = dungeon ? FindDungeonMember(group, *dungeon) : nullptr;
+            if (!member || GetTeam(member->GetGUID()) != GetTeam(guid))
+                continue;
+
+            InstanceScript* instance = member->GetInstanceScript();
+            auto* bind = sInstanceSaveMgr->PlayerGetBoundInstance(guid, dungeon->map, Difficulty(dungeon->difficulty));
+            if (IsDungeonEntryBlocked(member->GetMap(), instance) ||
+                (bind && bind->perm && bind->save->GetInstanceId() != member->GetInstanceId()))
+                continue;
+
+            LfgRolesMap groupRoles = GetDungeonGroupRoles(group);
+            LfgRolesMap roster = groupRoles;
+
+            LfgGuidSet reservedBots;
+            for (auto const& [id, pending] : ProposalsStore)
+            {
+                if (pending.group != groupGuid || !pending.IsInProgressOffer())
+                    continue;
+
+                roster.erase(pending.replacedBot);
+                reservedBots.insert(pending.replacedBot);
+                ObjectGuid incoming = pending.queues.front();
+                roster.emplace(incoming, pending.players.at(incoming).role);
+            }
+
+            auto findRole = [&](ObjectGuid replaced, uint8 availableRoles) -> uint8
+            {
+                LfgRolesMap assigned = roster;
+                if (replaced)
+                    assigned.erase(replaced);
+                if (assigned.size() >= MAXGROUPSIZE || std::ranges::any_of(assigned, [guid](auto const& slot)
+                {
+                    return HasIgnore(guid, slot.first);
+                }))
+                    return PLAYER_ROLE_NONE;
+
+                assigned[guid] = availableRoles & (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE);
+                return CheckGroupRoles(assigned) ? assigned.at(guid) : uint8(PLAYER_ROLE_NONE);
+            };
+
+            ObjectGuid bot;
+            uint8 role = PLAYER_ROLE_NONE;
+            if (!allowReplacement)
+                role = findRole(ObjectGuid::Empty, roles);
+            else
+                for (auto const& slot : group->GetMemberSlots())
+                {
+                    Player* candidate = ObjectAccessor::FindConnectedPlayer(slot.guid);
+                    uint8 candidateRoles = groupRoles.at(slot.guid);
+                    if (reservedBots.contains(slot.guid) || !candidate || candidate->GetGroup() != group ||
+                        !candidate->GetSession()->IsHeadless() || candidate->GetSession()->IsLoggingOut() ||
+                        candidate->IsBeingTeleported() || !(candidateRoles & roles & ~PLAYER_ROLE_LEADER) ||
+                        candidate->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key))
+                        continue;
+
+                    if (group->IsLeader(slot.guid))
+                    {
+                        auto* memberBind = sInstanceSaveMgr->PlayerGetBoundInstance(member->GetGUID(), dungeon->map,
+                            Difficulty(dungeon->difficulty));
+                        if (memberBind && memberBind->save->GetInstanceId() != member->GetInstanceId())
+                            continue;
+                    }
+
+                    uint8 assignedRole = findRole(slot.guid, roles & candidateRoles);
+                    if (assignedRole)
+                    {
+                        bot = slot.guid;
+                        role = assignedRole;
+                        if (bot != group->GetLeaderGUID())
+                            break;
+                    }
+                }
+
+            if (!role)
+                continue;
+
+            LfgProposal proposal(dungeon->id);
+            proposal.group = groupGuid;
+            proposal.isNew = false;
+            proposal.replacedBot = bot;
+            proposal.replacementInstance = member->GetInstanceId();
+            proposal.encounters = instance ? instance->GetCompletedEncounterMask() : 0;
+            proposal.cancelTime = GameTime::GetGameTime().count() + LFG_TIME_PROPOSAL;
+            proposal.players[guid].role = role;
+            for (auto const& slot : group->GetMemberSlots())
+                if (slot.guid != bot)
+                {
+                    LfgProposalPlayer& existing = proposal.players[slot.guid];
+                    existing.role = groupRoles.at(slot.guid);
+                    existing.accept = LFG_ANSWER_AGREE;
+                    existing.group = groupGuid;
+                }
+
+            proposal.queues.insert(guid);
+            GetQueue(guid).RemoveFromQueue(guid, true);
+            AddProposal(proposal);
+            SetState(guid, LFG_STATE_PROPOSAL);
+            LOG_DEBUG("lfg", "Offered dungeon {} instance {} to {} in group {}, reserved bot {}",
+                proposal.dungeonId, proposal.replacementInstance, guid.ToString(), groupGuid.ToString(),
+                bot.ToString());
+            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_PROPOSAL_BEGIN, GetSelectedDungeons(guid),
+                GetComment(guid)));
+            SendLfgUpdateProposal(guid, proposal);
+            return true;
+        }
+        return false;
+    }
+
+    bool LFGMgr::ReplaceQueuedProposalBot(Player* player, uint8 roles, LfgDungeonSet const& dungeons)
+    {
+        if (!player->IsInWorld() || player->InBattleground() || player->IsBeingTeleported())
+            return false;
+
+        ObjectGuid guid = player->GetGUID();
+        LFGQueue& queue = GetQueue(guid);
+        for (auto& [id, proposal] : ProposalsStore)
+        {
+            if (proposal.IsInProgressOffer() || proposal.state != LFG_PROPOSAL_INITIATING ||
+                proposal.cancelTime <= GameTime::GetGameTime().count() ||
+                !std::ranges::all_of(proposal.queues.guids, [&](ObjectGuid queued)
+                {
+                    return !queued || queue.HasQueueData(queued);
+                }))
+                continue;
+
+            auto replaced = std::ranges::find_if(proposal.players, [&](auto const& entry)
+            {
+                if (entry.second.group || !(roles & entry.second.role & ~PLAYER_ROLE_LEADER))
+                    return false;
+
+                Player* bot = ObjectAccessor::FindConnectedPlayer(entry.first);
+                return bot && bot->GetSession()->IsHeadless() && !bot->GetSession()->IsLoggingOut() &&
+                    GetState(entry.first) == LFG_STATE_PROPOSAL &&
+                    std::ranges::none_of(proposal.players, [&](auto const& member)
+                    {
+                        return member.first != entry.first && HasIgnore(guid, member.first);
+                    });
+            });
+
+            if (replaced == proposal.players.end())
+                continue;
+
+            ObjectGuid bot = replaced->first;
+            if (!dungeons.contains(proposal.dungeonId))
+                continue;
+
+            uint8 role = (replaced->second.role & ~PLAYER_ROLE_LEADER) | (roles & PLAYER_ROLE_LEADER);
+            proposal.players.erase(replaced);
+            proposal.players[guid].role = role;
+            proposal.queues.remove(bot);
+            proposal.queues.insert(guid);
+            if (proposal.leader == bot)
+                proposal.leader = guid;
+            proposal.cancelTime = GameTime::GetGameTime().count() + LFG_TIME_PROPOSAL;
+            proposal.queuedBotsReplaced.insert(bot);
+            SendLfgUpdatePlayer(bot, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
+
+            queue.RemoveFromQueue(guid, true);
+            SetState(guid, LFG_STATE_PROPOSAL);
+            SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_PROPOSAL_BEGIN, GetSelectedDungeons(guid),
+                GetComment(guid)));
+            for (auto const& [member, data] : proposal.players)
+                SendLfgUpdateProposal(member, proposal);
+            return true;
+        }
+        return false;
+    }
+
+    void LFGMgr::FinishDungeonBotReplacement(LfgProposalContainer::iterator entry, Player* player, bool accept)
+    {
+        LfgProposal& proposal = entry->second;
+        if (!accept || proposal.cancelTime <= GameTime::GetGameTime().count())
+        {
+            RemoveProposal(entry, accept ? LFG_UPDATETYPE_PROPOSAL_FAILED : LFG_UPDATETYPE_PROPOSAL_DECLINED);
+            return;
+        }
+
+        ObjectGuid guid = proposal.queues.front();
+        proposal.players.at(guid).accept = LFG_ANSWER_AGREE;
+        if (!CanEnterReplacementDungeon(player))
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_REMOVED_FROM_QUEUE,
+                player && !player->GetGroup() && !player->InBattleground() &&
+                !player->GetSession()->IsLoggingOut() && !player->GetSession()->IsSocketClosed() &&
+                !player->HasAura(LFG_SPELL_DUNGEON_DESERTER));
+            return;
+        }
+
+        LfgDungeonSet const& selected = GetSelectedDungeons(guid);
+        LFGQueue& queue = GetQueue(guid);
+        if (selected.empty() || !queue.HasQueueData(guid))
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_REMOVED_FROM_QUEUE);
+            return;
+        }
+
+        ObjectGuid groupGuid = proposal.group;
+        Group* group = sGroupMgr->GetGroupByGUID(groupGuid.GetCounter());
+        LFGDungeonData const* dungeon = GetLFGDungeon(proposal.dungeonId);
+        Player* member = group && group->isLFGGroup() && dungeon ?
+            FindDungeonMember(group, *dungeon, proposal.replacementInstance) : nullptr;
+        LfgState groupState = group ? GetState(groupGuid) : LFG_STATE_NONE;
+        bool queuedForRefill = groupState == LFG_STATE_QUEUED && GetOldState(groupGuid) == LFG_STATE_DUNGEON;
+        bool botInGroup = group && proposal.replacedBot && group->IsMember(proposal.replacedBot);
+        Player* bot = botInGroup ? ObjectAccessor::FindConnectedPlayer(proposal.replacedBot) : nullptr;
+        if (!member || (groupState != LFG_STATE_DUNGEON && !queuedForRefill) ||
+            GetDungeon(groupGuid) != proposal.dungeonId || GetTeam(member->GetGUID()) != GetTeam(guid) ||
+            (botInGroup && (!bot || bot->GetGroup() != group || !bot->GetSession()->IsHeadless() ||
+                bot->IsBeingTeleported() || bot->GetSession()->IsLoggingOut() ||
+                bot->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key))))
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+            return;
+        }
+
+        uint8 role = proposal.players.at(guid).role;
+        LfgRolesMap currentRoles = GetDungeonGroupRoles(group);
+        bool botRoleChanged = bot && !(currentRoles.at(proposal.replacedBot) & role);
+        currentRoles.erase(proposal.replacedBot);
+        currentRoles.emplace(guid, role);
+        InstanceScript* instance = member->GetInstanceScript();
+        Difficulty difficulty = Difficulty(dungeon->difficulty);
+        auto* bind = sInstanceSaveMgr->PlayerGetBoundInstance(guid, dungeon->map, difficulty);
+        InitializeLockedDungeons(player, group);
+        LfgDungeonSet eligible = {proposal.dungeonId};
+        LfgLockPartyMap locks;
+        uint32 randomDungeonId = selected.size() == 1 && GetDungeonType(*selected.begin()) == LFG_TYPE_RANDOM ?
+            *selected.begin() : 0;
+        GetCompatibleDungeons(eligible, {guid}, locks, randomDungeonId);
+        if (currentRoles.size() > MAXGROUPSIZE || !CheckGroupRoles(currentRoles) || botRoleChanged ||
+            IsDungeonEntryBlocked(member->GetMap(), instance) ||
+            (bind && bind->perm && bind->save->GetInstanceId() != proposal.replacementInstance) ||
+            eligible.empty())
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+            return;
+        }
+
+        if (std::ranges::any_of(group->GetMemberSlots(), [guid, &proposal](auto const& slot)
+        {
+            return slot.guid != proposal.replacedBot && HasIgnore(guid, slot.guid);
+        }))
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+            return;
+        }
+
+        bool handOverLeader = bot && group->IsLeader(bot->GetGUID());
+        if (handOverLeader)
+        {
+            auto* memberBind = sInstanceSaveMgr->PlayerGetBoundInstance(member->GetGUID(), dungeon->map, difficulty);
+            if (memberBind && memberBind->save->GetInstanceId() != proposal.replacementInstance)
+            {
+                RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+                return;
+            }
+        }
+
+        bool botWasInside = bot && bot->GetMapRef().getTarget() == member->GetMap();
+        if (bot)
+            bot->CustomData.Set(InstanceExitCleanupState::Key, new InstanceExitCleanupState());
+        if (botWasInside)
+        {
+            // A far teleport releases the map reference only on ACK. A headless bot has no client to send it.
+            if (bot->IsInWorld() && bot->TeleportToEntryPoint() && !bot->IsInWorld() && bot->IsBeingTeleportedFar())
+                bot->GetSession()->HandleMoveWorldportAck();
+
+            if (!bot->IsInWorld() || bot->GetMapRef().getTarget() == member->GetMap())
+            {
+                bot->CustomData.Erase(InstanceExitCleanupState::Key);
+                RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+                return;
+            }
+        }
+
+        // Move the bind through the normal leader change before the old leader is removed.
+        if (handOverLeader)
+            group->ChangeLeader(member->GetGUID());
+
+        if (queuedForRefill)
+            LeaveLfg(groupGuid);
+
+        bool groupExists = !bot || group->RemoveMember(bot->GetGUID());
+        if (bot)
+            bot->CustomData.Erase(InstanceExitCleanupState::Key);
+
+        if (!groupExists || !group->AddMember(player, role))
+        {
+            RemoveProposal(entry, LFG_UPDATETYPE_PROPOSAL_FAILED, true);
+            return;
+        }
+
+        WorldLocation location(member->GetMapId(), member->GetPosition());
+        bool useEntrance = member->IsInCombat() || !member->IsAlive() ||
+            (instance && instance->IsEncounterInProgress());
+        if (sInstanceSaveMgr->PlayerGetDestinationInstanceId(player, dungeon->map, difficulty) !=
+            proposal.replacementInstance || !TeleportPlayer(player, false, useEntrance ? nullptr : &location))
+        {
+            LOG_WARN("lfg", "Could not transfer {} to dungeon {} instance {}; restoring the group and queue",
+                player->GetName(), proposal.dungeonId, proposal.replacementInstance);
+            auto savedSelection = selected;
+            auto savedDungeons = queue.GetQueueDungeons(guid);
+            time_t joinTime = queue.GetJoinTime(guid);
+            uint8 selectedRoles = GetRoles(guid);
+            RemoveProposal(entry, LFG_UPDATETYPE_REMOVED_FROM_QUEUE);
+            player->CustomData.Set(InstanceExitCleanupState::Key, new InstanceExitCleanupState());
+            bool groupSurvived = group->RemoveMember(guid);
+            player->CustomData.Erase(InstanceExitCleanupState::Key);
+            if (groupSurvived && bot && !bot->GetGroup() && group->AddMember(bot, role))
+            {
+                SetupGroupMember(bot->GetGUID(), groupGuid);
+                SetRoles(bot->GetGUID(), role);
+                if (botWasInside && bot->IsInWorld() && bot->GetMap() != member->GetMap())
+                    TeleportPlayer(bot, false, useEntrance ? nullptr : &location);
+            }
+
+            if (!player->GetGroup() && !player->IsBeingTeleported() && !player->HasAura(LFG_SPELL_DUNGEON_DESERTER))
+            {
+                queue.AddQueueData(guid, joinTime, savedDungeons, {{guid, selectedRoles}});
+                SetSelectedDungeons(guid, savedSelection);
+                SetRoles(guid, selectedRoles);
+                SetState(guid, LFG_STATE_QUEUED);
+                SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_ADDED_TO_QUEUE, savedSelection,
+                    GetComment(guid)));
+            }
+            return;
+        }
+
+        queue.RemoveQueueData(guid);
+        SetState(guid, LFG_STATE_DUNGEON);
+        SetRoles(guid, role);
+        SetRandomPlayersCount(guid, MAXGROUPSIZE - 1);
+        for (auto const& [memberGuid, memberRole] : currentRoles)
+            group->SetLfgRoles(memberGuid, memberRole);
+        for (uint8 slot = 0; slot < PLAYER_MAX_BATTLEGROUND_QUEUES; ++slot)
+        {
+            BattlegroundQueueTypeId queueType = player->GetBattlegroundQueueTypeId(slot);
+            if (queueType == BATTLEGROUND_QUEUE_NONE)
+                continue;
+
+            player->RemoveBattlegroundQueueId(queueType);
+            sBattlegroundMgr->GetBattlegroundQueue(queueType).RemovePlayer(guid, true);
+        }
+
+        proposal.state = LFG_PROPOSAL_SUCCESS;
+        SendLfgUpdateProposal(guid, proposal);
+        SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_GROUP_FOUND));
+        SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE));
+        bool appliedCooldown = randomDungeonId && !m_Testing && !player->HasAura(LFG_SPELL_DUNGEON_COOLDOWN) &&
+            player->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, player);
+
+        if (randomDungeonId)
+            group->AddLfgRandomInstanceFlag();
+        group->AddLfgBuffFlag();
+        group->SendUpdate();
+        // Retain the bot while it can still be returned to the party after a failed transfer.
+        if (bot)
+            SetState(bot->GetGUID(), LFG_STATE_PROPOSAL);
+        ObjectGuid replacedBot = botInGroup ? proposal.replacedBot : ObjectGuid::Empty;
+        _dungeonReplacementTransfers.emplace(guid, DungeonReplacementTransfer{groupGuid, replacedBot,
+            uint32(dungeon->map), proposal.replacementInstance, role, appliedCooldown});
+        ProposalsStore.erase(entry);
+    }
+
+    bool LFGMgr::CheckDungeonReplacementTransfer(Player* player)
+    {
+        auto pending = _dungeonReplacementTransfers.find(player->GetGUID());
+        if (pending == _dungeonReplacementTransfers.end())
+            return true;
+
+        DungeonReplacementTransfer const& transfer = pending->second;
+        Group* group = player->GetGroup();
+        return !player->GetSession()->IsSocketClosed() && !player->GetSession()->IsLoggingOut() && group &&
+            group->GetGUID() == transfer.group && player->GetTeleportDest().GetMapId() == transfer.map &&
+            GetOldState(transfer.group) == LFG_STATE_DUNGEON &&
+            sInstanceSaveMgr->PlayerGetDestinationInstanceId(player, transfer.map, player->GetDungeonDifficulty()) ==
+                transfer.instance;
+    }
+
+    bool LFGMgr::HasDungeonReplacementTransfer(ObjectGuid guid) const
+    {
+        return _dungeonReplacementTransfers.contains(guid);
+    }
+
+    bool LFGMgr::HasPendingDungeonReplacement(ObjectGuid group) const
+    {
+        return std::ranges::any_of(ProposalsStore, [group](auto const& entry)
+        {
+            return entry.second.group == group && entry.second.IsInProgressOffer();
+        });
+    }
+
+    bool LFGMgr::CancelDungeonReplacementTransfer(Player* player)
+    {
+        if (!HasDungeonReplacementTransfer(player->GetGUID()))
+            return false;
+
+        FinishDungeonReplacementTransfer(player, false);
+        if (!player->TeleportToEntryPoint())
+            player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ,
+                player->GetOrientation(), 0, nullptr, !player->IsInWorld());
+        return true;
+    }
+
+    void LFGMgr::FinishDungeonReplacementTransfer(Player* player, bool arrived)
+    {
+        ObjectGuid guid = player->GetGUID();
+        auto pending = _dungeonReplacementTransfers.find(guid);
+        if (pending == _dungeonReplacementTransfers.end())
+            return;
+
+        DungeonReplacementTransfer transfer = pending->second;
+        _dungeonReplacementTransfers.erase(pending);
+        if (transfer.bot && GetState(transfer.bot) == LFG_STATE_PROPOSAL)
+            SetState(transfer.bot, LFG_STATE_NONE);
+        if (arrived && player->GetMapId() == transfer.map && player->GetInstanceId() == transfer.instance)
+        {
+            if (transfer.bot)
+                LOG_INFO("lfg", "{} replaced bot {} in dungeon map {} instance {} as role {}",
+                    player->GetName(), transfer.bot.ToString(), transfer.map, transfer.instance, uint32(transfer.role));
+            return;
+        }
+
+        if (transfer.appliedCooldown)
+            player->RemoveAurasDueToSpell(LFG_SPELL_DUNGEON_COOLDOWN);
+
+        Group* group = sGroupMgr->GetGroupByGUID(transfer.group.GetCounter());
+        if (!group || !group->IsMember(guid))
+            return;
+
+        uint32 dungeonId = GetDungeon(transfer.group);
+        bool groupSurvived = group->RemoveMember(guid, GROUP_REMOVEMETHOD_LEAVE);
+        if (!groupSurvived || group->IsFull() || GetState(transfer.group) != LFG_STATE_DUNGEON)
+            return;
+
+        if (!transfer.bot)
+            return;
+
+        Player* bot = ObjectAccessor::FindConnectedPlayer(transfer.bot);
+        Player* member = nullptr;
+        if (LFGDungeonData const* dungeon = GetLFGDungeon(dungeonId); dungeon && uint32(dungeon->map) == transfer.map)
+            member = FindDungeonMember(group, *dungeon, transfer.instance);
+
+        if (member && bot && bot->IsBeingTeleportedFar() && !bot->GetGroup() && bot->GetSession()->IsHeadless() &&
+            !bot->GetSession()->IsLoggingOut())
+            bot->GetSession()->HandleMoveWorldportAck();
+
+        if (!member || !bot || !bot->IsInWorld() || bot->IsBeingTeleported() || bot->GetGroup() ||
+            bot->GetSession()->IsLoggingOut() ||
+            !bot->GetSession()->IsHeadless() || !group->AddMember(bot, transfer.role))
+            return;
+
+        SetupGroupMember(transfer.bot, transfer.group);
+        SetRoles(transfer.bot, transfer.role);
+        if (bot->GetMap() != member->GetMap())
+        {
+            WorldLocation location(member->GetMapId(), member->GetPosition());
+            if (sInstanceSaveMgr->PlayerGetDestinationInstanceId(bot, transfer.map, bot->GetDungeonDifficulty()) !=
+                transfer.instance || !TeleportPlayer(bot, false, &location))
+                group->RemoveMember(transfer.bot, GROUP_REMOVEMETHOD_LEAVE);
+        }
+    }
+
     /**
        Update Proposal info with player answer
 
@@ -1935,6 +2583,13 @@ namespace lfg
         LfgProposalPlayerContainer::iterator itProposalPlayer = proposal.players.find(guid);
         if (itProposalPlayer == proposal.players.end())
             return;
+
+        if (proposal.IsInProgressOffer())
+        {
+            if (proposal.queues.front() == guid)
+                FinishDungeonBotReplacement(itProposal, ObjectAccessor::FindConnectedPlayer(guid), accept);
+            return;
+        }
 
         LfgProposalPlayer& player = itProposalPlayer->second;
         player.accept = LfgAnswer(accept);
@@ -2015,6 +2670,13 @@ namespace lfg
         for (uint8 i = 0; i < 5 && proposal.queues.guids[i]; ++i)
             queue.RemoveQueueData(proposal.queues.guids[i]);
 
+        for (ObjectGuid bot : proposal.queuedBotsReplaced)
+        {
+            queue.RemoveQueueData(bot);
+            if (GetState(bot) == LFG_STATE_PROPOSAL)
+                SetState(bot, LFG_STATE_NONE);
+        }
+
         MakeNewGroup(proposal);
         ProposalsStore.erase(itProposal);
     }
@@ -2025,9 +2687,53 @@ namespace lfg
        @param[in]     itProposal Iterator to the proposal to remove
        @param[in]     type Type of removal (LFG_UPDATETYPE_PROPOSAL_FAILED, LFG_UPDATETYPE_PROPOSAL_DECLINED)
     */
-    void LFGMgr::RemoveProposal(LfgProposalContainer::iterator itProposal, LfgUpdateType type)
+    void LFGMgr::RemoveProposal(LfgProposalContainer::iterator itProposal, LfgUpdateType type, bool requeue)
     {
         LfgProposal& proposal = itProposal->second;
+        if (proposal.IsInProgressOffer())
+        {
+            ObjectGuid guid = proposal.queues.front();
+            ObjectGuid group = proposal.group;
+            proposal.state = LFG_PROPOSAL_FAILED;
+            if (proposal.players.at(guid).accept == LFG_ANSWER_PENDING)
+                proposal.players.at(guid).accept = LFG_ANSWER_DENY;
+            if (!GetSelectedDungeons(guid).empty())
+                SendLfgUpdateProposal(guid, proposal);
+            LFGQueue& queue = GetQueue(guid);
+            if (requeue && queue.HasQueueData(guid))
+            {
+                SetState(guid, LFG_STATE_QUEUED);
+                queue.AddToQueue(guid, true);
+                _waitingForDungeonReplacement.insert(guid);
+                SendLfgUpdatePlayer(guid, LfgUpdateData(LFG_UPDATETYPE_ADDED_TO_QUEUE, GetSelectedDungeons(guid),
+                    GetComment(guid)));
+            }
+            else
+            {
+                if (type == LFG_UPDATETYPE_PROPOSAL_DECLINED || type == LFG_UPDATETYPE_PROPOSAL_FAILED)
+                    if (Player* player = ObjectAccessor::FindPlayer(guid))
+                        if (Aura* cooldown = player->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, player))
+                            cooldown->SetDuration(150 * IN_MILLISECONDS);
+                queue.RemoveQueueData(guid);
+                SetState(guid, LFG_STATE_NONE);
+                SendLfgUpdatePlayer(guid, LfgUpdateData(type));
+            }
+            ProposalsStore.erase(itProposal);
+
+            auto groupData = GroupsStore.find(group);
+            if (groupData != GroupsStore.end() && groupData->second.GetState() == LFG_STATE_QUEUED &&
+                !HasPendingDungeonReplacement(group))
+            {
+                LFGQueue& groupQueue = GetQueue(group);
+                if (groupQueue.HasQueueData(group))
+                {
+                    groupQueue.RemoveFromQueue(group, true);
+                    groupQueue.AddToQueue(group, true);
+                }
+            }
+            return;
+        }
+
         proposal.state = LFG_PROPOSAL_FAILED;
 
         LOG_DEBUG("lfg", "LFGMgr::RemoveProposal: Proposal {}, state FAILED, UpdateType {}", itProposal->first, type);
@@ -2039,7 +2745,7 @@ namespace lfg
 
         // pussywizard: add cooldown for not accepting (after 40 secs) or declining
         for (LfgProposalPlayerContainer::iterator it = proposal.players.begin(); it != proposal.players.end(); ++it)
-            if (it->second.accept == LFG_ANSWER_DENY)
+            if (type != LFG_UPDATETYPE_REMOVED_FROM_QUEUE && it->second.accept == LFG_ANSWER_DENY)
                 if (Player* plr = ObjectAccessor::FindPlayer(it->first))
                     if (Aura* aura = plr->AddAura(LFG_SPELL_DUNGEON_COOLDOWN, plr))
                         aura->SetDuration(150 * IN_MILLISECONDS);
@@ -2121,6 +2827,17 @@ namespace lfg
             // xinef: when new proposal is created
             // xinef: successful proposal is also taken into account is similar manner
             queue.AddToQueue(proposal.queues.guids[i], true);
+        }
+
+        for (ObjectGuid bot : proposal.queuedBotsReplaced)
+        {
+            if (!queue.HasQueueData(bot) || GetState(bot) != LFG_STATE_PROPOSAL)
+                continue;
+
+            SetState(bot, LFG_STATE_QUEUED);
+            queue.AddToQueue(bot, true);
+            SendLfgUpdatePlayer(bot, LfgUpdateData(LFG_UPDATETYPE_ADDED_TO_QUEUE, GetSelectedDungeons(bot),
+                GetComment(bot)));
         }
 
         ProposalsStore.erase(itProposal);
@@ -2231,7 +2948,7 @@ namespace lfg
        @param[in]     out Teleport out (true) or in (false)
        @param[in]     fromOpcode Function called from opcode handlers? (Default false)
     */
-    void LFGMgr::TeleportPlayer(Player* player, bool out, WorldLocation const* teleportLocation /*= nullptr*/)
+    bool LFGMgr::TeleportPlayer(Player* player, bool out, WorldLocation const* teleportLocation /*= nullptr*/)
     {
         LFGDungeonData const* dungeon = nullptr;
         Group* group = player->GetGroup();
@@ -2242,7 +2959,7 @@ namespace lfg
         if (!dungeon)
         {
             player->GetSession()->SendLfgTeleportError(uint8(LFG_TELEPORTERROR_INVALID_LOCATION));
-            return;
+            return false;
         }
 
         LfgTeleportError error = LFG_TELEPORTERROR_OK;
@@ -2271,10 +2988,7 @@ namespace lfg
         }
         else if (out && error == LFG_TELEPORTERROR_OK)
         {
-            if (player->GetMapId() == uint32(dungeon->map))
-                player->TeleportToEntryPoint();
-
-            return;
+            return player->GetMapId() == uint32(dungeon->map) && player->TeleportToEntryPoint();
         }
         else
         {
@@ -2313,6 +3027,7 @@ namespace lfg
             player->GetName(), dungeon->map, dungeon->x, dungeon->y, dungeon->z);
         }
 
+        return error == LFG_TELEPORTERROR_OK;
     }
 
     /**

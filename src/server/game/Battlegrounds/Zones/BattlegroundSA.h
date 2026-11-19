@@ -20,6 +20,7 @@
 
 #include "Battleground.h"
 #include "BattlegroundScore.h"
+#include "EventMap.h"
 #include "WorldStateDefines.h"
 
 #define BG_SA_FLAG_AMOUNT           3
@@ -444,7 +445,12 @@ public:
         ASSERT(graveyard < BG_SA_MAX_GY);
         return GraveyardStatus[graveyard];
     }
-    bool IsRoundInProgress() const { return Status == BG_SA_ROUND_ONE || Status == BG_SA_ROUND_TWO; }
+    bool IsRoundInProgress() const
+    {
+        return !_roundEnding && !_relicClicked && (Status == BG_SA_ROUND_ONE || Status == BG_SA_ROUND_TWO);
+    }
+    bool IsRoundPreparation() const { return Status == BG_SA_WARMUP || Status == BG_SA_SECOND_WARMUP; }
+    static bool IsCombatPaused(Map* map);
     bool CanCaptureObject(uint32 object) { return CanInteractWithObject(object); }
 
     /**
@@ -633,11 +639,16 @@ private:
     std::map<uint32/*id*/, uint32/*timer*/> DemoliserRespawnList;
 
     // xinef:
-    bool _relicClicked;
+    bool _relicClicked = false;
 
     // Achievement: Not Even a Scratch
     bool _notEvenAScratch[PVP_TEAMS_COUNT];
     /// Toggle for alternating player spawns between East and West ships (true = first/East ship, false = second/West ship)
     bool _nextShipIsEast;
+    EventMap _roundEvents;
+    bool _roundEnding = false;
+    void PauseRoundCombat();
+    void StartSecondRound();
+    void FinishSecondRound();
 };
 #endif

@@ -350,6 +350,7 @@ struct AccountInfo
 {
     uint32 Id;
     ::SessionKey SessionKey;
+    uint16 SessionBuild;
     std::string LastIP;
     bool IsLockedToIP;
     std::string LockCountry;
@@ -368,8 +369,8 @@ struct AccountInfo
     {
         //           0             1          2         3               4            5        6          7         8            9    10           11          12
         // SELECT a.id, a.sessionkey, a.last_ip, a.locked, a.lock_country, a.expansion, a.Flags a.mutetime, a.locale, a.recruiter, a.os, a.totaltime, aa.gmLevel,
-        //                                                           13    14
-        // ab.unbandate > UNIX_TIMESTAMP() OR ab.unbandate = ab.bandate, r.id
+        //                                                           13    14               15
+        // ab.unbandate > UNIX_TIMESTAMP() OR ab.unbandate = ab.bandate, r.id, a.session_build
         // FROM account a
         // LEFT JOIN account_access aa ON a.id = aa.AccountID AND aa.RealmID IN (-1, ?)
         // LEFT JOIN account_banned ab ON a.id = ab.id
@@ -377,6 +378,7 @@ struct AccountInfo
         // WHERE a.username = ? ORDER BY aa.RealmID DESC LIMIT 1
         Id = fields[0].Get<uint32>();
         SessionKey = fields[1].Get<Binary, SESSION_KEY_LENGTH>();
+        SessionBuild = fields[15].Get<uint16>();
         LastIP = fields[2].Get<std::string>();
         IsLockedToIP = fields[3].Get<bool>();
         LockCountry = fields[4].Get<std::string>();
@@ -633,6 +635,16 @@ void WorldSocket::HandleAuthSessionCallback(std::shared_ptr<ClientAuthSession> a
             return;
         }
 
+        if (authSession->Build == WOTLK_ZHCN_CLIENT_BUILD || account.SessionBuild == WOTLK_ZHCN_CLIENT_BUILD)
+        {
+            if (authSession->Build != account.SessionBuild || !IsCompatibleRealmBuild(authSession->Build, realm.Build))
+            {
+                SendAuthResponseError(AUTH_VERSION_MISMATCH);
+                DelayedCloseSocket();
+                return;
+            }
+        }
+
         if (IpLocationRecord const* location = sIPLocation->GetLocationRecord(address))
             _ipCountry = location->CountryCode;
 
@@ -707,6 +719,7 @@ void WorldSocket::HandleAuthSessionCallback(std::shared_ptr<ClientAuthSession> a
     sScriptMgr->OnAccountLogin(account.Id);
 
     _authed = true;
+    _clientBuild = account.SessionBuild;
 
     sScriptMgr->OnLastIpUpdate(account.Id, address);
 

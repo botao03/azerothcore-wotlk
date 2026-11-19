@@ -2060,73 +2060,6 @@ class spell_gen_teleporting : public SpellScript
     }
 };
 
-enum PvPTrinketTriggeredSpells
-{
-    SPELL_WILL_OF_THE_FORSAKEN_COOLDOWN_TRIGGER         = 72752,
-    SPELL_WILL_OF_THE_FORSAKEN_COOLDOWN_TRIGGER_WOTF    = 72757,
-    SPELL_PVP_TRINKET                                   = 42292,
-};
-
-/* 72752 - Will of the Forsaken Cooldown Trigger
-   72757 - Will of the Forsaken Cooldown Trigger (WOTF) */
-class spell_pvp_trinket_wotf_shared_cd : public SpellScript
-{
-    PrepareSpellScript(spell_pvp_trinket_wotf_shared_cd);
-
-    bool Load() override
-    {
-        return GetCaster()->IsPlayer();
-    }
-
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({
-            SPELL_WILL_OF_THE_FORSAKEN_COOLDOWN_TRIGGER,
-            SPELL_WILL_OF_THE_FORSAKEN_COOLDOWN_TRIGGER_WOTF,
-            SPELL_PVP_TRINKET });
-    }
-
-    void HandleScript()
-    {
-        Player* player = GetCaster()->ToPlayer();
-        // This is only needed because spells cast from spell_linked_spell are triggered by default
-        // Spell::SendSpellCooldown() skips all spells with TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD
-        player->AddSpellAndCategoryCooldowns(GetSpellInfo(), GetCastItem() ? GetCastItem()->GetEntry() : 0, GetSpell());
-
-        if (player->GetTeamId(true) == TEAM_HORDE)
-        {
-            if (GetSpellInfo()->Id == SPELL_WILL_OF_THE_FORSAKEN_COOLDOWN_TRIGGER)
-            {
-                WorldPacket data;
-                player->BuildCooldownPacket(data, SPELL_COOLDOWN_FLAG_INCLUDE_GCD, 7744, GetSpellInfo()->CategoryRecoveryTime); // Will of the forsaken
-                player->SendDirectMessage(&data);
-            }
-            else
-            {
-                WorldPacket data(SMSG_INITIAL_SPELLS, (1 + 2 + 2 + 4 + 2 + 2 + 4 + 4));
-                data << uint8(0);
-                data << uint16(0);
-                data << uint16(1);
-                data << uint32(42292); // PvP Trinket spell
-                data << uint16(0);                 // cast item id
-                data << uint16(GetSpellInfo()->GetCategory());                   // spell category
-                data << uint32(0);
-                data << uint32(GetSpellInfo()->CategoryRecoveryTime);
-                player->SendDirectMessage(&data);
-
-                WorldPacket data2;
-                player->BuildCooldownPacket(data2, SPELL_COOLDOWN_FLAG_INCLUDE_GCD, SPELL_PVP_TRINKET, GetSpellInfo()->CategoryRecoveryTime); // PvP Trinket spell
-                player->SendDirectMessage(&data2);
-            }
-        }
-    }
-
-    void Register() override
-    {
-        AfterCast += SpellCastFn(spell_pvp_trinket_wotf_shared_cd::HandleScript);
-    }
-};
-
 enum AnimalBloodPoolSpell
 {
     SPELL_ANIMAL_BLOOD      = 46221,
@@ -6295,7 +6228,6 @@ void AddSC_generic_spell_scripts()
     RegisterSpellScript(spell_gen_feign_death_all_flags);
     RegisterSpellScript(spell_gen_feign_death_no_dyn_flag);
     RegisterSpellScript(spell_gen_feign_death_no_prevent_emotes);
-    RegisterSpellScript(spell_pvp_trinket_wotf_shared_cd);
     RegisterSpellScript(spell_gen_animal_blood);
     RegisterSpellScript(spell_spawn_blood_pool);
     RegisterSpellScript(spell_gen_divine_storm_cd_reset);

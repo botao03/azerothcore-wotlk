@@ -17,6 +17,7 @@
 
 #include "AccountMgr.h"
 #include "BattlegroundAV.h"
+#include "BattlegroundSA.h"
 #include "CellImpl.h"
 #include "CreatureAISelector.h"
 #include "DisableMgr.h"
@@ -2274,7 +2275,7 @@ G3D::Quat GameObject::GetFinalWorldRotation() const
 
 void GameObject::ModifyHealth(int32 change, Unit* attackerOrHealer /*= nullptr*/, uint32 spellId /*= 0*/)
 {
-    if (!IsDestructibleBuilding())
+    if (!IsDestructibleBuilding() || BattlegroundSA::IsCombatPaused(FindMap()))
         return;
 
     // if this building doesn't have health, return

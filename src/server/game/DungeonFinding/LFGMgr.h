@@ -368,6 +368,10 @@ namespace lfg
         Lfg5Guids queues;                                      ///< Queue Ids to remove/readd
         LfgGuidList showorder;                                 ///< Show order in update window
         LfgProposalPlayerContainer players;                    ///< Players data
+        ObjectGuid replacedBot;                               ///< Existing dungeon member, removed on acceptance
+        uint32 replacementInstance{0};
+        [[nodiscard]] bool IsInProgressOffer() const { return replacementInstance != 0; }
+        LfgGuidSet queuedBotsReplaced;                        ///< Held until the proposal succeeds or is cancelled
     };
 
     // Stores all rolecheck info of a group that wants to join
@@ -533,7 +537,12 @@ namespace lfg
         /// Returns all random and seasonal dungeons for given level and expansion
         LfgDungeonSet GetRandomAndSeasonalDungeons(uint8 level, uint8 expansion);
         /// Teleport a player to/from selected dungeon
-        void TeleportPlayer(Player* player, bool out, WorldLocation const* teleportLocation = nullptr);
+        bool TeleportPlayer(Player* player, bool out, WorldLocation const* teleportLocation = nullptr);
+        bool CheckDungeonReplacementTransfer(Player* player);
+        [[nodiscard]] bool HasDungeonReplacementTransfer(ObjectGuid guid) const;
+        [[nodiscard]] bool HasPendingDungeonReplacement(ObjectGuid group) const;
+        bool CancelDungeonReplacementTransfer(Player* player);
+        void FinishDungeonReplacementTransfer(Player* player, bool arrived);
         /// Inits new proposal to boot a player
         void InitBoot(ObjectGuid gguid, ObjectGuid kicker, ObjectGuid victim, std::string const& reason);
         /// Updates player boot proposal with new player answer
@@ -604,7 +613,12 @@ namespace lfg
         void _SaveToDB(ObjectGuid guid);
 
         // Proposals
-        void RemoveProposal(LfgProposalContainer::iterator itProposal, LfgUpdateType type);
+        void UpdateDungeonReplacementQueue(time_t now);
+        bool ProposeDungeonBotReplacement(Player* player, uint8 roles, LfgDungeonSet const& dungeons,
+            bool allowReplacement);
+        bool ReplaceQueuedProposalBot(Player* player, uint8 roles, LfgDungeonSet const& dungeons);
+        void FinishDungeonBotReplacement(LfgProposalContainer::iterator proposal, Player* player, bool accept);
+        void RemoveProposal(LfgProposalContainer::iterator itProposal, LfgUpdateType type, bool requeue = false);
         void MakeNewGroup(LfgProposal const& proposal);
 
         // Generic
@@ -626,6 +640,8 @@ namespace lfg
         uint32 m_lfgProposalId;                            ///< used as internal counter for proposals
         uint32 m_options;                                  ///< Stores config options
         uint32 lastProposalId;                             ///< pussywizard, store it here because of splitting LFGMgr update into tasks
+        time_t _nextDungeonReplacementCheck{0};
+        LfgGuidSet _waitingForDungeonReplacement;
         uint32 m_raidBrowserUpdateTimer[2];                ///< pussywizard
         uint32 m_raidBrowserLastUpdatedDungeonId[2];       ///< pussywizard: for 2 factions
         ByteBuffer _rbBufferDeleted;
@@ -646,6 +662,16 @@ namespace lfg
         LfgPlayerBootContainer BootsStore;                 ///< Current player kicks
         LfgPlayerDataContainer PlayersStore;               ///< Player data
         LfgGroupDataContainer GroupsStore;                 ///< Group data
+        struct DungeonReplacementTransfer
+        {
+            ObjectGuid group;
+            ObjectGuid bot;
+            uint32 map;
+            uint32 instance;
+            uint8 role;
+            bool appliedCooldown;
+        };
+        std::map<ObjectGuid, DungeonReplacementTransfer> _dungeonReplacementTransfers;
         bool m_Testing;
 
         // Dungeon cooldown system - prevents same dungeon being assigned in a row

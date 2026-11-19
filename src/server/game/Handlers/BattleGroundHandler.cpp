@@ -139,6 +139,14 @@ void WorldSession::HandleBattlemasterJoinOpcode(WorldPacket& recvData)
     // queue result (default ok)
     GroupJoinBattlegroundResult err = GroupJoinBattlegroundResult(bg->GetBgTypeID());
 
+    if (IsHeadless() && (_player->GetLevel() < DEFAULT_MAX_LEVEL || bracketEntry->minLevel < DEFAULT_MAX_LEVEL))
+    {
+        WorldPacket data;
+        sBattlegroundMgr->BuildGroupJoinedBattlegroundPacket(&data, ERR_BATTLEGROUND_JOIN_FAILED);
+        SendPacket(&data);
+        return;
+    }
+
     if (!sScriptMgr->OnPlayerCanJoinInBattlegroundQueue(_player, guid, bgTypeId, joinAsGroup, err) && err <= 0)
     {
         WorldPacket data;
@@ -414,9 +422,8 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
         return;
     }
 
-    // GetCharm() validates the charmed unit still exists and clears a stale reference,
-    // unlike GetCharmGUID(); a despawned vehicle must not permanently block BG entry.
-    if (_player->GetCharm() || _player->IsInCombat())
+    // Combat and charm block entering a match. Cancelling an invitation is always possible.
+    if (action && _player->IsInWorld() && (_player->GetCharm() || _player->IsInCombat()))
     {
         ChatHandler(_player->GetSession()).SendNotification(LANG_YOU_IN_COMBAT);
         return;
@@ -425,9 +432,19 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
     // get BattlegroundQueue for received
     BattlegroundTypeId bgTypeId = BattlegroundTypeId(bgTypeId_);
     BattlegroundQueueTypeId bgQueueTypeId = BattlegroundMgr::BGQueueTypeId(bgTypeId, arenaType);
+    if (bgQueueTypeId == BATTLEGROUND_QUEUE_NONE)
+        return;
+
     BattlegroundQueue& bgQueue = sBattlegroundMgr->GetBattlegroundQueue(bgQueueTypeId);
 
     if (!sScriptMgr->OnPlayerCanBattleFieldPort(_player, arenaType, bgTypeId, action))
+        return;
+
+    if (!action && !arenaType && _player->GetBattlegroundTypeId() == bgTypeId &&
+        bgQueue.CancelReplacementTransfer(_player))
+        return;
+
+    if (!_player->IsInWorld())
         return;
 
     // get group info from queue
@@ -468,11 +485,6 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
     LOG_DEBUG("bg.battleground", "CMSG_BATTLEFIELD_PORT {} ArenaType: {}, Unk: {}, BgType: {}, Action: {}.",
         GetPlayerInfo(), arenaType, unk2, bgTypeId_, action);
 
-    // expected bracket entry
-    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bg->GetMapId(), _player->GetLevel());
-    if (!bracketEntry)
-        return;
-
     // safety checks
     if (action == 1 && ginfo.ArenaType == 0)
     {
@@ -486,12 +498,15 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
             LOG_DEBUG("bg.battleground", "Player {} {} has a deserter debuff, do not port him to battleground!", _player->GetName(), _player->GetGUID().ToString());
         }
 
-        if (_player->GetLevel() > bg->GetMaxLevel())
+        if (_player->GetLevel() < bg->GetMinLevel() || _player->GetLevel() > bg->GetMaxLevel())
         {
-            LOG_ERROR("network", "Player {} {} has level ({}) higher than maxlevel ({}) of battleground ({})! Do not port him to battleground!",
-                _player->GetName(), _player->GetGUID().ToString(), _player->GetLevel(), bg->GetMaxLevel(), bg->GetBgTypeID());
+            LOG_DEBUG("bg.battleground", "Player {} level {} is outside the battleground bracket {}-{}",
+                _player->GetGUID().ToString(), _player->GetLevel(), bg->GetMinLevel(), bg->GetMaxLevel());
             action = 0;
         }
+
+        if (IsHeadless() && (_player->GetLevel() < DEFAULT_MAX_LEVEL || bg->GetMinLevel() < DEFAULT_MAX_LEVEL))
+            action = 0;
     }
 
     // get player queue slot index for this bg (can be in up to 2 queues at the same time)
@@ -507,6 +522,12 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
         if (!_player->IsInvitedForBattlegroundQueueType(bgQueueTypeId))
             return; // cheating?
 
+        auto replacement = ginfo.BotReplacements.find(_player->GetGUID());
+        bool replacingBot = replacement != ginfo.BotReplacements.end();
+        if (replacingBot && (bg->GetStatus() >= STATUS_WAIT_LEAVE || _player->InBattleground() ||
+            _player->IsBeingTeleported()))
+            return;
+
         // set entry point if not in battleground
         if (!_player->InBattleground())
             _player->SetEntryPoint();
@@ -520,11 +541,9 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
 
         TeamId teamId = ginfo.teamId;
 
-        // send status packet
-        sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, queueSlot, STATUS_IN_PROGRESS, 0, bg->GetStartTime(), bg->GetArenaType(), teamId);
+        sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, queueSlot, STATUS_IN_PROGRESS, 0,
+            bg->GetStartTime(), bg->GetArenaType(), teamId);
         SendPacket(&data);
-
-        // remove battleground queue status from BGmgr
         bgQueue.RemovePlayer(_player->GetGUID(), false);
 
         // this is still needed here if battleground "jumping" shouldn't add deserter debuff
@@ -546,20 +565,17 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
         sLFGMgr->LeaveAllLfgQueues(_player->GetGUID(), false);
 
         _player->SetBattlegroundId(bg->GetInstanceID(), bg->GetBgTypeID(), queueSlot, true, bgTypeId == BATTLEGROUND_RB, teamId);
+        if (replacingBot)
+            _player->GetBGData().replacementBot = replacement->second;
 
         if (!sBattlegroundMgr->SendToBattleground(_player, ginfo.IsInvitedToBGInstanceGUID, bgTypeId))
         {
-            // The teleport never started (instance gone, or a synchronous
-            // TeleportTo veto such as a DK still locked to Ebon Hold). The accept
-            // already pulled the player out of the queue and he can't decline
-            // now, so undo the accept here -- otherwise the invited reservation
-            // leaks forever, permanently skewing team selection and blocking the
-            // empty instance's cleanup.
             bg->DecreaseInvitedCount(teamId);
             if (bg->HasFreeSlots())
                 bg->AddToBGFreeSlotQueue();
             _player->RemoveBattlegroundQueueId(bgQueueTypeId);
-            _player->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, TEAM_NEUTRAL);
+            _player->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false,
+                TEAM_NEUTRAL);
 
             sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, queueSlot, STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
             SendPacket(&data);
@@ -567,12 +583,16 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
             // Free slot -> let the queue refill it. BG only, like the sibling
             // leave-queue path: an arena update needs its own type/rating.
             if (!ginfo.ArenaType)
-                sBattlegroundMgr->ScheduleQueueUpdate(0, 0, bgQueueTypeId, bgTypeId, bracketEntry->GetBracketId());
+                sBattlegroundMgr->ScheduleQueueUpdate(0, 0, bgQueueTypeId, bgTypeId,
+                    BattlegroundBracketId(ginfo.BracketId));
 
-            LOG_ERROR("bg.battleground", "Battleground: player {} {} failed to teleport into bg {}, bgtype {}; released the invited reservation.",
+            LOG_ERROR("bg.battleground", "Player {} {} could not take the reserved seat in battleground {}, type {}",
                 _player->GetName(), _player->GetGUID().ToString(), bg->GetInstanceID(), bg->GetBgTypeID());
             return;
         }
+
+        if (replacingBot)
+            bgQueue.SetReplacementTransfer(_player->GetGUID(), true);
 
         LOG_DEBUG("bg.battleground", "Battleground: player {} {} joined battle for bg {}, bgtype {}, queue type {}.", _player->GetName(), _player->GetGUID().ToString(), bg->GetInstanceID(), bg->GetBgTypeID(), bgQueueTypeId);
     }
@@ -584,10 +604,12 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
             if (!player)
                 continue;
 
+            uint32 memberQueueSlot = player->GetBattlegroundQueueIndex(bgQueueTypeId);
             bgQueue.RemovePlayer(playerGuid, true);
             player->RemoveBattlegroundQueueId(bgQueueTypeId);
 
-            sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, queueSlot, STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
+            sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, memberQueueSlot, STATUS_NONE, 0, 0, 0,
+                TEAM_NEUTRAL);
             player->SendDirectMessage(&data);
 
             LOG_DEBUG("bg.battleground", "Battleground: player {} {} left queue for bgtype {}, queue type {}.", player->GetName(), playerGuid.ToString(), bg->GetBgTypeID(), bgQueueTypeId);
@@ -595,7 +617,8 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
 
         // player left queue, we should update it - do not update Arena Queue
         if (!ginfo.ArenaType)
-            sBattlegroundMgr->ScheduleQueueUpdate(ginfo.ArenaMatchmakerRating, ginfo.ArenaType, bgQueueTypeId, bgTypeId, bracketEntry->GetBracketId());
+            sBattlegroundMgr->ScheduleQueueUpdate(ginfo.ArenaMatchmakerRating, ginfo.ArenaType, bgQueueTypeId,
+                bgTypeId, BattlegroundBracketId(ginfo.BracketId));
 
         // track if player refuses to join the BG after being invited
         if (bg->isBattleground() && (bg->GetStatus() == STATUS_IN_PROGRESS || bg->GetStatus() == STATUS_WAIT_JOIN))
@@ -624,6 +647,16 @@ void WorldSession::HandleBattlefieldLeaveOpcode(WorldPacket& recvData)
     recvData.read_skip<uint8>();                           // unk2
     recvData.read_skip<uint32>();                          // BattlegroundTypeId
     recvData.read_skip<uint16>();                          // unk3
+
+    if (_player->GetBGData().replacementBot)
+    {
+        auto queueType = BattlegroundMgr::BGQueueTypeId(_player->GetBattlegroundTypeId(), 0);
+        sBattlegroundMgr->GetBattlegroundQueue(queueType).CancelReplacementTransfer(_player);
+        return;
+    }
+
+    if (!_player->IsInWorld())
+        return;
 
     // not allow leave battleground in combat
     if (_player->IsInCombat())

@@ -1379,12 +1379,15 @@ AC_API_EXPORT EnumText EnumUtils<SpellCastResult>::ToString(SpellCastResult valu
         case SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED: return { "SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED", "SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED", "" };
         case SPELL_FAILED_UNKNOWN: return { "SPELL_FAILED_UNKNOWN", "SPELL_FAILED_UNKNOWN", "actually doesn't exist in client" };
         case SPELL_CAST_OK: return { "SPELL_CAST_OK", "SPELL_CAST_OK", "custom value, must not be sent to client" };
+        case SPELL_FAILED_TARGET_IS_UNDEAD:
+            return { "SPELL_FAILED_TARGET_IS_UNDEAD", "SPELL_FAILED_TARGET_IS_UNDEAD",
+                "Server-only result, converted before sending to the client" };
         default: throw std::out_of_range("value");
     }
 }
 
 template <>
-AC_API_EXPORT std::size_t EnumUtils<SpellCastResult>::Count() { return 189; }
+AC_API_EXPORT std::size_t EnumUtils<SpellCastResult>::Count() { return 190; }
 
 template <>
 AC_API_EXPORT SpellCastResult EnumUtils<SpellCastResult>::FromIndex(std::size_t index)
@@ -1580,6 +1583,7 @@ AC_API_EXPORT SpellCastResult EnumUtils<SpellCastResult>::FromIndex(std::size_t 
         case 186: return SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED;
         case 187: return SPELL_FAILED_UNKNOWN;
         case 188: return SPELL_CAST_OK;
+        case 189: return SPELL_FAILED_TARGET_IS_UNDEAD;
         default: throw std::out_of_range("index");
     }
 }
@@ -1778,6 +1782,7 @@ AC_API_EXPORT std::size_t EnumUtils<SpellCastResult>::ToIndex(SpellCastResult va
         case SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED: return 186;
         case SPELL_FAILED_UNKNOWN: return 187;
         case SPELL_CAST_OK: return 188;
+        case SPELL_FAILED_TARGET_IS_UNDEAD: return 189;
         default: throw std::out_of_range("value");
     }
 }

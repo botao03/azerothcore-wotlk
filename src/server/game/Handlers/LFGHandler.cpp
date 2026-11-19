@@ -77,6 +77,12 @@ void WorldSession::HandleLfgJoinOpcode(WorldPackets::LFG::LFGJoin& packet)
 
 void WorldSession::HandleLfgLeaveOpcode(WorldPackets::LFG::LFGLeave& /*packet*/)
 {
+    if (sLFGMgr->CancelDungeonReplacementTransfer(GetPlayer()))
+        return;
+
+    if (!GetPlayer()->IsInWorld())
+        return;
+
     Group* group = GetPlayer()->GetGroup();
     ObjectGuid guid = GetPlayer()->GetGUID();
     ObjectGuid gguid = group ? group->GetGUID() : guid;
@@ -559,7 +565,7 @@ void WorldSession::SendLfgUpdateProposal(lfg::LfgProposal const& proposal)
     if (!silent)
     {
         lfg::LfgDungeonSet const& playerDungeons = sLFGMgr->GetSelectedDungeons(guid);
-        if (playerDungeons.find(proposal.dungeonId) == playerDungeons.end())
+        if (!playerDungeons.empty() && !playerDungeons.contains(proposal.dungeonId))
             dungeonEntry = (*playerDungeons.begin());
     }
 

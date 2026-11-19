@@ -520,7 +520,8 @@ bool AuthSession::HandleLogonProof()
         stmt->SetData(1, address);
         stmt->SetData(2, GetLocaleByName(_localizationName));
         stmt->SetData(3, _os);
-        stmt->SetData(4, _accountInfo.Login);
+        stmt->SetData(4, _build);
+        stmt->SetData(5, _accountInfo.Login);
         _queryProcessor.AddCallback(LoginDatabase.AsyncQuery(stmt)
             .WithPreparedCallback([this, M2 = Acore::Crypto::SRP6::GetSessionVerifier(logonProof->A, logonProof->clientM, _sessionKey)](PreparedQueryResult const&)
         {
@@ -667,6 +668,14 @@ void AuthSession::ReconnectChallengeCallback(PreparedQueryResult result)
 
     Field* fields = result->Fetch();
 
+    uint16 const sessionBuild = fields[13].Get<uint16>();
+    if ((_build == WOTLK_ZHCN_CLIENT_BUILD || sessionBuild == WOTLK_ZHCN_CLIENT_BUILD) && _build != sessionBuild)
+    {
+        pkt << uint8(WOW_FAIL_VERSION_INVALID);
+        SendPacket(pkt);
+        return;
+    }
+
     _accountInfo.LoadResult(fields);
     _sessionKey = fields[12].Get<Binary, SESSION_KEY_LENGTH>();
     Acore::Crypto::GetRandomBytes(_reconnectProof);
@@ -752,14 +761,15 @@ void AuthSession::RealmListCallback(PreparedQueryResult result)
     ByteBuffer pkt;
 
     std::size_t RealmListSize = 0;
+    bool const postBC = (_expversion & POST_BC_EXP_FLAG) != 0;
     for (auto const& [realmHandle, realm] : sRealmList->GetRealms())
     {
-        // don't work with realms which not compatible with the client
-        bool okBuild = ((_expversion & POST_BC_EXP_FLAG) && realm.Build == _build) || ((_expversion & PRE_BC_EXP_FLAG) && !AuthHelper::IsPreBCAcceptedClientBuild(realm.Build));
+        bool const okBuild = postBC ? IsCompatibleRealmBuild(_build, realm.Build)
+            : (_expversion & PRE_BC_EXP_FLAG) && !AuthHelper::IsPreBCAcceptedClientBuild(realm.Build);
 
         // No SQL injection. id of realm is controlled by the database.
         uint32 flag = realm.Flags;
-        RealmBuildInfo const* buildInfo = sRealmList->GetBuildInfo(realm.Build);
+        RealmBuildInfo const* buildInfo = sRealmList->GetBuildInfo(postBC && okBuild ? _build : realm.Build);
         if (!okBuild)
         {
             if (!buildInfo)

@@ -19,6 +19,10 @@ using Clock = std::chrono::steady_clock;
 struct Settings
 {
     bool Enabled = false;
+    bool PartyChat = false;
+    bool NearbyChat = false;
+    bool FilterSay = false;
+    bool AmbientTravel = false;
     std::string Host;
     std::string Path;
     std::string Model;
@@ -31,8 +35,14 @@ struct Settings
     uint32_t MaxQueue = 16;
     uint32_t MaxTokens = 512;
     uint32_t MaxReplyChars = 80;
+    uint32_t MaxReplySentences = 4;
+    uint32_t SentenceDelaySec = 3;
     uint32_t HistoryTurns = 4;
     uint32_t MaxConversations = 256;
+    uint32_t TravelDelaySec = 15;
+    uint32_t TravelCooldownSec = 300;
+    uint32_t AmbientSentenceDelaySec = 3;
+    float SayRange = 40.0f;
 };
 
 struct Request
@@ -40,6 +50,16 @@ struct Request
     uint64_t BotGuid = 0;
     uint64_t PlayerGuid = 0;
     uint32_t AccountId = 0;
+    uint64_t GroupGuid = 0;
+    std::string Audience;
+    uint32_t ZoneId = 0;
+    uint32_t AreaId = 0;
+    uint32_t MapId = 0;
+    uint32_t PlayerZoneId = 0;
+    uint32_t PlayerAreaId = 0;
+    uint32_t PlayerMapId = 0;
+    bool Ambient = false;
+    bool Nearby = false;
     std::string CharacterProfile;
     std::string System;
     std::string Message;

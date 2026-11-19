@@ -19,16 +19,27 @@
 #include "Chat.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
+#include "GameObjectModel.h"
 #include "GameTime.h"
 #include "Language.h"
+#include "Map.h"
+#include "ModelIgnoreFlags.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "Transport.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
 constexpr Milliseconds BG_SA_BOAT_START    = 1min;
 constexpr Milliseconds BG_SA_WARMUPLENGTH  = 2min;
 constexpr Milliseconds BG_SA_ROUNDLENGTH   = 10min;
+constexpr Seconds BG_SA_ROUND_END_DELAY   = 10s;
+
+enum StrandRoundEvents
+{
+    EVENT_START_SECOND_ROUND = 1,
+    EVENT_FINISH_SECOND_ROUND
+};
 
 void BattlegroundSAScore::BuildObjectivesBlock(WorldPacket& data)
 {
@@ -87,6 +98,13 @@ void BattlegroundSA::Init()
     Status = BG_SA_WARMUP;
     _relicClicked = false;
     _nextShipIsEast = true;
+    _roundEvents.Reset();
+    _roundEnding = false;
+    for (auto& score : RoundScores)
+    {
+        score.winner = TEAM_NEUTRAL;
+        score.time = BG_SA_ROUNDLENGTH;
+    }
 }
 
 bool BattlegroundSA::SetupBattleground()
@@ -96,6 +114,7 @@ bool BattlegroundSA::SetupBattleground()
 
 bool BattlegroundSA::ResetObjs()
 {
+    DemoliserRespawnList.clear();
     for (BattlegroundPlayerMap::const_iterator itr = GetPlayers().begin(); itr != GetPlayers().end(); ++itr)
         SendTransportsRemove(itr->second);
 
@@ -283,9 +302,8 @@ bool BattlegroundSA::ResetObjs()
     UpdateWorldState(WORLD_STATE_BATTLEGROUND_SA_YELLOW_GATE, 1);
     UpdateWorldState(WORLD_STATE_BATTLEGROUND_SA_ANCIENT_GATE, 1);
 
-    for (int i = BG_SA_BOAT_ONE; i <= BG_SA_BOAT_TWO; i++)
-        for (BattlegroundPlayerMap::const_iterator itr = GetPlayers().begin(); itr != GetPlayers().end(); ++itr)
-            SendTransportInit(itr->second);
+    for (auto const& [guid, player] : GetPlayers())
+        SendTransportInit(player);
 
     // set status manually so preparation is cast correctly in 2nd round too
     SetStatus(STATUS_WAIT_JOIN);
@@ -318,6 +336,21 @@ void BattlegroundSA::StartShips()
 
 void BattlegroundSA::PostUpdateImpl(uint32 diff)
 {
+    if (GetStatus() == STATUS_WAIT_LEAVE)
+        return;
+    _roundEvents.Update(diff);
+    switch (_roundEvents.ExecuteEvent())
+    {
+        case EVENT_START_SECOND_ROUND:
+            StartSecondRound();
+            return;
+        case EVENT_FINISH_SECOND_ROUND:
+            FinishSecondRound();
+            return;
+    }
+    if (_roundEnding)
+        return;
+
     if (InitSecondRound)
     {
         if (UpdateWaitTimer < diff)
@@ -340,6 +373,8 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
     if (Status == BG_SA_WARMUP)
     {
         EndRoundTimer = BG_SA_ROUNDLENGTH;
+        if (TotalTime >= BG_SA_BOAT_START)
+            StartShips();
         if (TotalTime >= BG_SA_WARMUPLENGTH)
         {
             TotalTime = 0s;
@@ -348,12 +383,11 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
             Status = BG_SA_ROUND_ONE;
             StartTimedAchievement(ACHIEVEMENT_TIMED_TYPE_EVENT, (Attackers == TEAM_ALLIANCE) ? 23748 : 21702);
         }
-        if (TotalTime >= BG_SA_BOAT_START)
-            StartShips();
         return;
     }
     else if (Status == BG_SA_SECOND_WARMUP)
     {
+        StartShips();
         if (RoundScores[0].time < BG_SA_ROUNDLENGTH)
             EndRoundTimer = RoundScores[0].time;
         else
@@ -377,7 +411,7 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
             for (BattlegroundPlayerMap::const_iterator itr = GetPlayers().begin(); itr != GetPlayers().end(); ++itr)
                 itr->second->RemoveAurasDueToSpell(SPELL_PREPARATION);
         }
-        if (TotalTime >= 30s)
+        else if (TotalTime >= 30s)
         {
             if (!SignaledRoundTwoHalfMin)
             {
@@ -385,7 +419,6 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
                 SendBroadcastText(BG_SA_TEXT_ROUND_TWO_START_HALF_MINUTE, CHAT_MSG_BG_SYSTEM_NEUTRAL);
             }
         }
-        StartShips();
         return;
     }
     else if (GetStatus() == STATUS_IN_PROGRESS)
@@ -405,19 +438,11 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
                 }
                 else
                 {
-                    // cast this before Attackers variable is switched
-                    // cast this spell only upon timer end, no other ability for defenders to win :)
-                    for (BattlegroundPlayerMap::const_iterator itr = GetPlayers().begin(); itr != GetPlayers().end(); ++itr)
-                        itr->second->CastSpell(itr->second, SPELL_SA_END_OF_ROUND, true);
-
                     RoundScores[0].winner = Attackers;
                     RoundScores[0].time = BG_SA_ROUNDLENGTH;
                 }
 
-                _relicClicked = false;
-                Attackers = (Attackers == TEAM_ALLIANCE) ? TEAM_HORDE : TEAM_ALLIANCE;
-                Status = BG_SA_SECOND_WARMUP;
-                TotalTime = 0s;
+                PauseRoundCombat();
                 ToggleTimer();
 
                 GetBgMap()->DoForAllPlayers([&](Player* player)
@@ -425,11 +450,7 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
                         ChatHandler(player->GetSession()).PSendSysMessage(LANG_BG_SA_ROUND_ONE_END);
                     });
 
-                UpdateWaitTimer = 5000;
-                SignaledRoundTwo = false;
-                SignaledRoundTwoHalfMin = false;
-                InitSecondRound = true;
-                ResetObjs();
+                _roundEvents.ScheduleEvent(EVENT_START_SECOND_ROUND, BG_SA_ROUND_END_DELAY);
 
                 return;
             }
@@ -460,6 +481,57 @@ void BattlegroundSA::PostUpdateImpl(uint32 diff)
             UpdateDemolisherSpawns();
         }
     }
+}
+
+bool BattlegroundSA::IsCombatPaused(Map* map)
+{
+    BattlegroundMap* battlegroundMap = map ? map->ToBattlegroundMap() : nullptr;
+    Battleground* battleground = battlegroundMap ? battlegroundMap->GetBG() : nullptr;
+    BattlegroundSA const* strand = battleground ? battleground->ToBattlegroundSA() : nullptr;
+    return strand && strand->_roundEnding && strand->GetStatus() == STATUS_IN_PROGRESS;
+}
+
+void BattlegroundSA::PauseRoundCombat()
+{
+    _roundEnding = true;
+    for (auto const& [guid, player] : GetPlayers())
+    {
+        player->CombatStopWithPets(true);
+        player->CastSpell(player, SPELL_SA_END_OF_ROUND, true);
+    }
+
+    for (uint32 index = BG_SA_DEMOLISHER_1; index <= BG_SA_DEMOLISHER_8; ++index)
+        if (Creature* demolisher = GetBgMap()->GetCreature(BgCreatures[index]))
+        {
+            demolisher->CombatStop(true);
+            demolisher->GetMotionMaster()->Clear();
+            demolisher->StopMoving();
+        }
+}
+
+void BattlegroundSA::StartSecondRound()
+{
+    _roundEnding = false;
+    _relicClicked = false;
+    Attackers = GetOtherTeamId(Attackers);
+    Status = BG_SA_SECOND_WARMUP;
+    TotalTime = 0s;
+    UpdateWaitTimer = 5000;
+    SignaledRoundTwo = false;
+    SignaledRoundTwoHalfMin = false;
+    InitSecondRound = true;
+    if (!ResetObjs())
+        EndBattleground(TEAM_NEUTRAL);
+}
+
+void BattlegroundSA::FinishSecondRound()
+{
+    if (RoundScores[0].time == RoundScores[1].time)
+        EndBattleground(TEAM_NEUTRAL);
+    else if (RoundScores[0].time < RoundScores[1].time)
+        EndBattleground(RoundScores[0].winner);
+    else
+        EndBattleground(RoundScores[1].winner);
 }
 
 void BattlegroundSA::StartingEventCloseDoors()
@@ -519,6 +591,8 @@ void BattlegroundSA::AddPlayer(Player* player)
 
     SendTransportInit(player);
     TeleportToEntrancePosition(player);
+    if (IsCombatPaused(GetBgMap()))
+        player->CastSpell(player, SPELL_SA_END_OF_ROUND, true);
 }
 
 void BattlegroundSA::RemovePlayer(Player* /*player*/)
@@ -555,7 +629,10 @@ void BattlegroundSA::TeleportPlayers()
             }
 
             player->ResetAllPowers();
+            player->SetFullHealth();
             player->CombatStopWithPets(true);
+            player->ExitVehicle();
+            player->RemoveAurasDueToSpell(SPELL_SA_END_OF_ROUND);
 
             TeleportToEntrancePosition(player);
 
@@ -571,22 +648,47 @@ void BattlegroundSA::TeleportToEntrancePosition(Player* player)
     if (player->GetTeamId() != Attackers)
     {
         player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, 1209.7f, -65.16f, 70.1f, 0.0f, 0);
+        return;
     }
-    else
-    {
-        if (!ShipsStarted)
-        {
-            player->CastSpell(player, 12438, true);//Without this player falls before boat loads...
-            if (_nextShipIsEast)
-                player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, 2682.936f, -830.368f, 15.0f, 2.895f, 0);
-            else
-                player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, 2577.003f, 980.261f, 15.0f, 0.807f, 0);
 
-            _nextShipIsEast = !_nextShipIsEast;
+    if (!ShipsStarted)
+    {
+        uint32 index = _nextShipIsEast ? BG_SA_BOAT_ONE : BG_SA_BOAT_TWO;
+        float x = _nextShipIsEast ? 2682.936f : 2577.003f;
+        float y = _nextShipIsEast ? -830.368f : 980.261f;
+        float orientation = _nextShipIsEast ? 2.895f : 0.807f;
+        _nextShipIsEast = !_nextShipIsEast;
+
+        GameObject* object = GetBGObject(index);
+        Transport* boat = object ? object->ToTransport() : nullptr;
+        if (boat && boat->m_model)
+        {
+            // The two ship models have different deck heights at the boarding points.
+            constexpr float boardingZ = 15.0f;
+            G3D::Ray ray(G3D::Vector3(x, y, boardingZ), G3D::Vector3(0.0f, 0.0f, -1.0f));
+            float distance = 20.0f;
+            if (boat->m_model->intersectRay(ray, distance, false, boat->GetPhaseMask(),
+                VMAP::ModelIgnoreFlags::Nothing))
+            {
+                float z = boardingZ - distance;
+                float offsetX = x;
+                float offsetY = y;
+                float offsetZ = z;
+                float offsetOrientation = orientation;
+                boat->CalculatePassengerOffset(offsetX, offsetY, offsetZ, &offsetOrientation);
+                boat->AddPassenger(player, true);
+                player->m_movementInfo.transport.pos.Relocate(offsetX, offsetY, offsetZ, offsetOrientation);
+                player->m_movementInfo.transport.time = boat->GetPathProgress();
+                if (player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, x, y, z, orientation,
+                    TELE_TO_NOT_LEAVE_TRANSPORT))
+                    return;
+
+                boat->RemovePassenger(player, true);
+            }
         }
-        else
-            player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, 1600.381f, -106.263f, 8.8745f, 3.78f, 0);
     }
+
+    player->TeleportTo(MAP_STRAND_OF_THE_ANCIENTS, 1600.381f, -106.263f, 8.8745f, 3.78f, 0);
 }
 
 void BattlegroundSA::DefendersPortalTeleport(GameObject* portal, Player* plr)
@@ -820,7 +922,7 @@ GraveyardStruct const* BattlegroundSA::GetClosestGraveyard(Player* player)
             continue;
         }
 
-        float dist = std::sqrt(pow(ret->x - x, 2) * pow(ret->y - y, 2));
+        float dist = std::hypot(ret->x - x, ret->y - y);
         if (dist < mindist)
         {
             mindist = dist;
@@ -843,6 +945,9 @@ void BattlegroundSA::SendTime()
 
 bool BattlegroundSA::CanInteractWithObject(uint32 objectId)
 {
+    if (!IsRoundInProgress())
+        return false;
+
     switch (objectId)
     {
         case BG_SA_TITAN_RELIC:
@@ -965,7 +1070,7 @@ void BattlegroundSA::CaptureGraveyard(BG_SA_Graveyards i, Player* Source)
                       BG_SA_ObjSpawnlocs[flag][2], BG_SA_ObjSpawnlocs[flag][3], 0, 0, 0, 0, RESPAWN_ONE_DAY);
 
             npc = BG_SA_NPC_RIGSPARK;
-            AddCreature(BG_SA_NpcEntries[npc], npc, Attackers,
+            AddCreature(BG_SA_NpcEntries[npc], npc,
                         BG_SA_NpcSpawnlocs[npc][0], BG_SA_NpcSpawnlocs[npc][1],
                         BG_SA_NpcSpawnlocs[npc][2], BG_SA_NpcSpawnlocs[npc][3]);
 
@@ -1080,12 +1185,8 @@ void BattlegroundSA::EventPlayerUsedGO(Player* Source, GameObject* object)
                     if (itr->second->GetTeamId() == Attackers && RoundScores[1].winner == Attackers)
                         itr->second->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, 65246);
 
-                if (RoundScores[0].time == RoundScores[1].time)
-                    EndBattleground(TEAM_NEUTRAL);
-                else if (RoundScores[0].time < RoundScores[1].time)
-                    EndBattleground(RoundScores[0].winner);
-                else
-                    EndBattleground(RoundScores[1].winner);
+                PauseRoundCombat();
+                _roundEvents.ScheduleEvent(EVENT_FINISH_SECOND_ROUND, BG_SA_ROUND_END_DELAY);
             }
         }
     }
@@ -1099,6 +1200,7 @@ void BattlegroundSA::ToggleTimer()
 
 void BattlegroundSA::EndBattleground(TeamId winnerTeamId)
 {
+    _roundEvents.Reset();
     //honor reward for winning
     RewardHonorToTeam(GetBonusHonorFromKill(1), winnerTeamId);
 
@@ -1131,8 +1233,10 @@ void BattlegroundSA::UpdateDemolisherSpawns()
                             Demolisher->Relocate(BG_SA_NpcSpawnlocs[i][0], BG_SA_NpcSpawnlocs[i][1],
                                                  BG_SA_NpcSpawnlocs[i][2], BG_SA_NpcSpawnlocs[i][3]);
 
-                            Demolisher->SetVisible(true);
                             Demolisher->Respawn(true);
+                            Demolisher->SetFaction(BG_SA_Factions[Attackers]);
+                            Demolisher->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+                            Demolisher->SetVisible(true);
                             DemoliserRespawnList.erase(i);
                         }
                     }

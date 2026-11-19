@@ -489,6 +489,12 @@ void WorldSession::HandleGroupSetLeaderOpcode(WorldPacket& recvData)
 
 void WorldSession::HandleGroupDisbandOpcode(WorldPacket& /*recvData*/)
 {
+    if (sLFGMgr->CancelDungeonReplacementTransfer(GetPlayer()))
+        return;
+
+    if (!GetPlayer()->IsInWorld())
+        return;
+
     Group* grp = GetPlayer()->GetGroup();
     Group* grpInvite = GetPlayer()->GetGroupInvite();
     if (!grp && !grpInvite)

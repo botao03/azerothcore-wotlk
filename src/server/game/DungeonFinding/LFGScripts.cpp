@@ -260,7 +260,7 @@ namespace lfg
             // Update internal kick cooldown of kicked
 
             player->GetSession()->SendLfgUpdateParty(LfgUpdateData(LFG_UPDATETYPE_LEADER_UNK1));
-            if (player->GetMap()->IsDungeon())            // Teleport player out the dungeon
+            if (player->GetMap()->IsDungeon() && !cleanup) // Server-initiated removal handles its own transfer.
             {
                 // Xinef: no longer valid sLFGMgr->TeleportPlayer(player, true);
                 if (!player->IsBeingTeleportedFar() && player->GetMapId() == sLFGMgr->GetDungeonMapId(gguid))

@@ -24,6 +24,7 @@
 #include "Corpse.h"
 #include "GameTime.h"
 #include "InstanceSaveMgr.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "MathUtil.h"
@@ -59,10 +60,25 @@ void WorldSession::HandleMoveWorldportAck()
     // get the teleport destination
     WorldLocation const& loc = GetPlayer()->GetTeleportDest();
 
-    // possible errors in the coordinate validity check
+    // The bot keeps its seat until the replacement completes the world transfer.
+    ObjectGuid replacementBot = _player->GetBGData().replacementBot;
+    Battleground* replacementBG = replacementBot ? _player->GetBattleground(true) : nullptr;
+    BattlegroundQueueTypeId replacementQueue = replacementBot ?
+        BattlegroundMgr::BGQueueTypeId(_player->GetBattlegroundTypeId(), 0) : BATTLEGROUND_QUEUE_NONE;
+
     if (!MapMgr::IsValidMapCoord(loc))
     {
+        if (replacementBot)
+            sBattlegroundMgr->GetBattlegroundQueue(replacementQueue).CancelReplacementTransfer(_player);
+        sLFGMgr->FinishDungeonReplacementTransfer(_player, false);
         KickPlayer("!MapMgr::IsValidMapCoord(loc)");
+        return;
+    }
+
+    bool replacingDungeonBot = sLFGMgr->HasDungeonReplacementTransfer(_player->GetGUID());
+    if (replacingDungeonBot && !sLFGMgr->CheckDungeonReplacementTransfer(_player))
+    {
+        sLFGMgr->CancelDungeonReplacementTransfer(_player);
         return;
     }
 
@@ -86,12 +102,23 @@ void WorldSession::HandleMoveWorldportAck()
             sInstanceSaveMgr->PlayerUnbindInstance(GetPlayer()->GetGUID(), oldMap->GetId(), oldMap->GetDifficulty(), true);
     }
 
-    // relocate the player to the teleport destination
-    Map* newMap = sMapMgr->CreateMap(loc.GetMapId(), GetPlayer());
-    // the CanEnter checks are done in TeleporTo but conditions may change
-    // while the player is in transit, for example the map may get full
-    if (!newMap || newMap->CannotEnter(GetPlayer(), false))
+    bool replacementDestination = replacementBG && replacementBG->GetMapId() == loc.GetMapId() &&
+        replacementBG->GetStatus() < STATUS_WAIT_LEAVE && !IsSocketClosed() && !IsLoggingOut() &&
+        _player->CanJoinToBattleground(replacementBG) && _player->GetLevel() <= replacementBG->GetMaxLevel();
+    Map* newMap = !replacementBot || replacementDestination ? sMapMgr->CreateMap(loc.GetMapId(), _player) : nullptr;
+
+    // The destination may change while the player is in transit.
+    if (!newMap || (replacementBot && newMap->GetInstanceId() != replacementBG->GetInstanceID()) ||
+        newMap->CannotEnter(_player, false))
     {
+        if (replacementBot)
+        {
+            sBattlegroundMgr->GetBattlegroundQueue(replacementQueue).CancelReplacementTransfer(_player);
+            return;
+        }
+
+        if (replacingDungeonBot && sLFGMgr->CancelDungeonReplacementTransfer(_player))
+            return;
         LOG_ERROR("network.opcode", "Map {} could not be created for player {}, porting player to homebind", loc.GetMapId(), GetPlayer()->GetGUID().ToString());
         GetPlayer()->TeleportTo(GetPlayer()->m_homebindMapId, GetPlayer()->m_homebindX, GetPlayer()->m_homebindY, GetPlayer()->m_homebindZ, GetPlayer()->GetOrientation());
         return;
@@ -119,10 +146,20 @@ void WorldSession::HandleMoveWorldportAck()
             GetPlayer()->GetName(), GetPlayer()->GetGUID().ToString(), loc.GetMapId());
         GetPlayer()->ResetMap();
         GetPlayer()->SetMap(oldMap);
+        if (replacementBot)
+        {
+            sBattlegroundMgr->GetBattlegroundQueue(replacementQueue).CancelReplacementTransfer(_player);
+            return;
+        }
+
+        if (replacingDungeonBot && sLFGMgr->CancelDungeonReplacementTransfer(_player))
+            return;
         GetPlayer()->TeleportTo(GetPlayer()->m_homebindMapId, GetPlayer()->m_homebindX, GetPlayer()->m_homebindY, GetPlayer()->m_homebindZ, GetPlayer()->GetOrientation());
         return;
     }
 
+    if (replacingDungeonBot)
+        sLFGMgr->FinishDungeonReplacementTransfer(_player, true);
     oldMap->AfterPlayerUnlinkFromMap();
 
     // pussywizard: transport teleport couldn't teleport us to the same map (some other teleport pending, reqs not met, etc.), but we still have transport set until player moves! clear it if map differs (crashfix)
@@ -150,6 +187,8 @@ void WorldSession::HandleMoveWorldportAck()
     Cell cell(pair);
     if (!GridCoord(cell.GridX(), cell.GridY()).IsCoordValid())
     {
+        if (replacementBot)
+            sBattlegroundMgr->GetBattlegroundQueue(replacementQueue).CancelReplacementTransfer(_player);
         KickPlayer("!GridCoord(cell.GridX(), cell.GridY()).IsCoordValid()");
         return;
     }
@@ -174,6 +213,19 @@ void WorldSession::HandleMoveWorldportAck()
         // everything ok
         else if (Battleground* bg = _player->GetBattleground())
         {
+            if (replacementBot)
+            {
+                BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(replacementQueue);
+                if (!queue.CompleteBotReplacement(replacementBot, _player->GetBgTeamId(), bg))
+                {
+                    queue.CancelReplacementTransfer(_player);
+                    return;
+                }
+
+                queue.SetReplacementTransfer(_player->GetGUID(), false);
+                _player->GetBGData().replacementBot.Clear();
+            }
+
             if (_player->IsInvitedForBattlegroundInstance()) // GMs are not invited, so they are not added to participants
                 bg->AddPlayer(_player);
         }

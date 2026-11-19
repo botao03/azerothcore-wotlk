@@ -6649,7 +6649,7 @@ void Player::_LoadSpells(PreparedQueryResult result)
             uint32 spellId = fields[0].Get<uint32>();
             uint8 specMask = fields[1].Get<uint8>();
 
-            if (CheckSkillLearnedBySpell(spellId))
+            if (!IsSpellDisabledForRace(spellId) && CheckSkillLearnedBySpell(spellId))
                 addSpell(spellId, specMask, true);
             else
             {

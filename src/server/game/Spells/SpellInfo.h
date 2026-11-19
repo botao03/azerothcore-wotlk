@@ -581,6 +581,9 @@ public:
     ImmunityInfo _immunityInfo[MAX_SPELL_EFFECTS];
     std::array<SpellEffectInfo, MAX_SPELL_EFFECTS>& _GetEffects() { return Effects; }
     SpellEffectInfo& _GetEffect(SpellEffIndex index) { ASSERT(index < Effects.size()); return Effects[index]; }
+
+private:
+    SpellCastResult CheckTargetCreatureTypeResult(Unit const* target) const;
 };
 
 #endif // _SPELLINFO_H

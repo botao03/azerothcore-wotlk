@@ -20,6 +20,7 @@
 
 #include "Cryptography/BigNumber.h"
 #include <map>
+#include <utility>
 
 // EnumUtils: DESCRIBE THIS
 enum WardenActions : uint8
@@ -57,7 +58,8 @@ constexpr uint8 WARDEN_MAX_LUA_CHECK_LENGTH = 170;
 
 struct WardenCheckResult
 {
-    BigNumber Result;                                       // MEM_CHECK
+    BigNumber Result;
+    uint32 Address = 0;                                     // MEM_CHECK
 };
 
 class WardenCheckMgr
@@ -70,11 +72,11 @@ public:
 
     // We have a linear key without any gaps, so we use vector for fast access
     typedef std::vector<WardenCheck> CheckContainer;
-    typedef std::map<uint32, WardenCheckResult> CheckResultContainer;
+    typedef std::map<std::pair<uint16, uint16>, WardenCheckResult> CheckResultContainer;
 
     uint16 GetMaxValidCheckId() const { return static_cast<uint16>(CheckStore.size()); }
     WardenCheck const* GetWardenDataById(uint16 Id);
-    WardenCheckResult const* GetWardenResultById(uint16 Id);
+    WardenCheckResult const* GetWardenResultById(uint16 id, uint16 clientBuild) const;
 
     std::vector<uint16> CheckIdPool[MAX_WARDEN_CHECK_TYPES];
 
@@ -82,8 +84,8 @@ public:
     void LoadWardenOverrides();
 
 private:
-    std::vector<WardenCheck> CheckStore;
-    std::map<uint32, WardenCheckResult> CheckResultStore;
+    CheckContainer CheckStore;
+    CheckResultContainer CheckResultStore;
 };
 
 #define sWardenCheckMgr WardenCheckMgr::instance()

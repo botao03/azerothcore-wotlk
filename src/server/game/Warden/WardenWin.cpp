@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "Realm.h"
 #include "SessionKeyGenerator.h"
 #include "Util.h"
 #include "WardenCheckMgr.h"
@@ -106,7 +107,7 @@ static ServerConfigs GetMaxWardenChecksForType(uint8 type)
     return CONFIG_WARDEN_NUM_OTHER_CHECKS;
 }
 
-WardenWin::WardenWin() : Warden(), _serverTicks(0) { }
+WardenWin::WardenWin(uint16 clientBuild) : Warden(), _clientBuild(clientBuild), _serverTicks(0) { }
 
 WardenWin::~WardenWin() = default;
 
@@ -157,6 +158,8 @@ void WardenWin::InitializeModule()
 {
     LOG_DEBUG("warden", "Initialize module");
 
+    bool const isChinaBuild = _clientBuild == WOTLK_ZHCN_CLIENT_BUILD;
+
     // Create packet structure
     WardenInitModuleRequest Request{};
     Request.Command1 = WARDEN_SMSG_MODULE_INITIALIZE;
@@ -165,10 +168,10 @@ void WardenWin::InitializeModule()
     Request.Unk2 = 0;
     Request.Type = 1;
     Request.String_library1 = 0;
-    Request.Function1[0] = 0x00024F80;                      // 0x00400000 + 0x00024F80 SFileOpenFile
-    Request.Function1[1] = 0x000218C0;                      // 0x00400000 + 0x000218C0 SFileGetFileSize
-    Request.Function1[2] = 0x00022530;                      // 0x00400000 + 0x00022530 SFileReadFile
-    Request.Function1[3] = 0x00022910;                      // 0x00400000 + 0x00022910 SFileCloseFile
+    Request.Function1[0] = isChinaBuild ? 0x00024AA0 : 0x00024F80; // SFileOpenFile
+    Request.Function1[1] = isChinaBuild ? 0x000212F0 : 0x000218C0; // SFileGetFileSize
+    Request.Function1[2] = isChinaBuild ? 0x00021FD0 : 0x00022530; // SFileReadFile
+    Request.Function1[3] = isChinaBuild ? 0x000223E0 : 0x00022910; // SFileCloseFile
     Request.CheckSumm1 = BuildChecksum(&Request.Unk1, Acore::Crypto::Constants::SHA1_DIGEST_LENGTH_BYTES);
 
     Request.Command2 = WARDEN_SMSG_MODULE_INITIALIZE;
@@ -176,7 +179,7 @@ void WardenWin::InitializeModule()
     Request.Unk3 = 4;
     Request.Unk4 = 0;
     Request.String_library2 = 0;
-    Request.Function2 = 0x00419210;                         // 0x00400000 + 0x00419210 FrameScript::Execute
+    Request.Function2 = isChinaBuild ? 0x004194B0 : 0x00419210; // FrameScript::Execute
     Request.Function2_set = 1;
     Request.CheckSumm2 = BuildChecksum(&Request.Unk3, 8);
 
@@ -185,7 +188,7 @@ void WardenWin::InitializeModule()
     Request.Unk5 = 1;
     Request.Unk6 = 1;
     Request.String_library3 = 0;
-    Request.Function3 = 0x0046AE20;                         // 0x00400000 + 0x0046AE20 PerformanceCounter
+    Request.Function3 = isChinaBuild ? 0x0046B0B0 : 0x0046AE20; // PerformanceCounter
     Request.Function3_set = 1;
     Request.CheckSumm3 = BuildChecksum(&Request.Unk5, 8);
 
@@ -283,8 +286,18 @@ void WardenWin::RequestChecks()
     // If all checks were done, fill the todo list again
     for (uint8 i = 0; i < MAX_WARDEN_CHECK_TYPES; ++i)
     {
-        if (_ChecksTodo[i].empty())
-            _ChecksTodo[i].assign(sWardenCheckMgr->CheckIdPool[i].begin(), sWardenCheckMgr->CheckIdPool[i].end());
+        if (!_ChecksTodo[i].empty())
+            continue;
+
+        for (uint16 const id : sWardenCheckMgr->CheckIdPool[i])
+        {
+            WardenCheck const* check = sWardenCheckMgr->GetWardenDataById(id);
+            if ((check->Type == MEM_CHECK || check->Type == MPQ_CHECK)
+                && !sWardenCheckMgr->GetWardenResultById(id, _clientBuild))
+                continue;
+
+            _ChecksTodo[i].push_back(id);
+        }
     }
 
     _serverTicks = GameTime::GetGameTimeMS().count();
@@ -494,7 +507,7 @@ void WardenWin::RequestChecks()
             case MEM_CHECK:
             {
                 buff << uint8(0x00);
-                buff << uint32(check->Address);
+                buff << sWardenCheckMgr->GetWardenResultById(checkId, _clientBuild)->Address;
                 buff << uint8(check->Length);
                 break;
             }
@@ -648,9 +661,9 @@ void WardenWin::HandleData(ByteBuffer& buff)
                 continue;
             }
 
-            WardenCheckResult const* rs = sWardenCheckMgr->GetWardenResultById(checkId);
+            WardenCheckResult const* rs = sWardenCheckMgr->GetWardenResultById(checkId, _clientBuild);
 
-            std::vector<uint8> result = rs->Result.ToByteVector(0, false);
+            std::vector<uint8> result = rs->Result.ToByteVector(rd->Length, false);
             if (CRYPTO_memcmp(buff.contents() + buff.rpos(), result.data(), rd->Length) != 0)
             {
                 LOG_DEBUG("warden", "RESULT MEM_CHECK fail CheckId {} account Id {}", checkId, _session->GetAccountId());
@@ -731,7 +744,7 @@ void WardenWin::HandleData(ByteBuffer& buff)
                 continue;
             }
 
-            WardenCheckResult const* rs = sWardenCheckMgr->GetWardenResultById(checkId);
+            WardenCheckResult const* rs = sWardenCheckMgr->GetWardenResultById(checkId, _clientBuild);
             if (CRYPTO_memcmp(buff.contents() + buff.rpos(), rs->Result.ToByteArray<20>(false).data(), Acore::Crypto::Constants::SHA1_DIGEST_LENGTH_BYTES) != 0)
             {
                 LOG_DEBUG("warden", "RESULT MPQ_CHECK fail, CheckId {} account Id {}", checkId, _session->GetAccountId());

@@ -78,6 +78,8 @@ namespace lfg
         void RemoveFromQueue(ObjectGuid guid, bool partial = false); // xinef: partial remove, dont delete data from list!
         void AddQueueData(ObjectGuid guid, time_t joinTime, LfgDungeonSet const& dungeons, LfgRolesMap const& rolesMap);
         void RemoveQueueData(ObjectGuid guid);
+        [[nodiscard]] bool HasQueueData(ObjectGuid guid) const { return QueueDataStore.contains(guid); }
+        [[nodiscard]] LfgDungeonSet const& GetQueueDungeons(ObjectGuid guid) const;
 
         // Update Timers (when proposal success)
         void UpdateWaitTimeAvg(int32 waitTime, uint32 dungeonId);
@@ -105,6 +107,7 @@ namespace lfg
         void UpdateBestCompatibleInQueue(LfgQueueDataContainer::iterator itrQueue, Lfg5Guids const& key);
 
         LfgCompatibility FindNewGroups(ObjectGuid const& newGuid);
+        void PreferQueuedPlayers(Lfg5Guids& queues, LfgRolesMap& roles, LfgGroupsMap& groups, LfgDungeonSet& dungeons);
         LfgCompatibility CheckCompatibility(Lfg5Guids const& checkWith, ObjectGuid const& newGuid, uint64& foundMask, uint32& foundCount, std::set<Lfg5Guids> const& currentCompatibles);
 
         // Queue

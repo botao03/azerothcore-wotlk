@@ -16,9 +16,11 @@
  */
 
 #include "WardenCheckMgr.h"
+#include "CryptoHash.h"
 #include "Database/DatabaseEnv.h"
 #include "Log.h"
 #include "QueryResult.h"
+#include "Realm.h"
 #include "Util.h"
 #include "Warden.h"
 #include "WorldSession.h"
@@ -113,7 +115,8 @@ void WardenCheckMgr::LoadWardenChecks()
         {
             WardenCheckResult wr;
             wr.Result.SetHexStr(checkResult.c_str());
-            CheckResultStore[id] = wr;
+            wr.Address = wardenCheck.Address;
+            CheckResultStore[{ id, 0 }] = wr;
         }
 
         if (comment.empty())
@@ -157,6 +160,33 @@ void WardenCheckMgr::LoadWardenChecks()
 
         ++count;
     } while (result->NextRow());
+
+    if (auto variants = WorldDatabase.Query("SELECT check_id, build, address, result FROM warden_checks_build"))
+    {
+        for (auto const& fields : *variants)
+        {
+            uint16 const id = fields[0].Get<uint16>();
+            uint16 const build = fields[1].Get<uint16>();
+            WardenCheck const* check = GetWardenDataById(id);
+            if (!build || !check || (check->Type != MEM_CHECK && check->Type != MPQ_CHECK))
+                continue;
+
+            uint32 const address = fields[2].Get<uint32>();
+            std::string const expected = fields[3].Get<std::string>();
+            std::size_t const size = check->Type == MEM_CHECK ? check->Length
+                : Acore::Crypto::Constants::SHA1_DIGEST_LENGTH_BYTES;
+            if ((check->Type == MEM_CHECK && !address) || expected.size() != size * 2
+                || expected.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            {
+                LOG_ERROR("warden", "Invalid Warden check result for check {} and build {}.", id, build);
+                continue;
+            }
+
+            WardenCheckResult& checkResult = CheckResultStore[{ id, build }];
+            checkResult.Address = address;
+            checkResult.Result.SetHexStr(expected);
+        }
+    }
 
     LOG_INFO("server.loading", ">> Loaded {} warden checks.", count);
     LOG_INFO("server.loading", " ");
@@ -216,13 +246,11 @@ WardenCheck const* WardenCheckMgr::GetWardenDataById(uint16 Id)
     return nullptr;
 }
 
-WardenCheckResult const* WardenCheckMgr::GetWardenResultById(uint16 Id)
+WardenCheckResult const* WardenCheckMgr::GetWardenResultById(uint16 id, uint16 clientBuild) const
 {
-    CheckResultContainer::const_iterator itr = CheckResultStore.find(Id);
-    if (itr != CheckResultStore.end())
-    {
-        return &itr->second;
-    }
+    auto itr = CheckResultStore.find({ id, clientBuild });
+    if (itr == CheckResultStore.end() && clientBuild && clientBuild != WOTLK_ZHCN_CLIENT_BUILD)
+        itr = CheckResultStore.find({ id, 0 });
 
-    return nullptr;
+    return itr == CheckResultStore.end() ? nullptr : &itr->second;
 }

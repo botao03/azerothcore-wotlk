@@ -22,6 +22,16 @@
 #include "Common.h"
 #include <memory> // NOTE: this import is NEEDED (even though some IDEs report it as unused)
 
+constexpr uint16 WOTLK_CLIENT_BUILD = 12340;
+constexpr uint16 WOTLK_ZHCN_CLIENT_BUILD = 13507;
+
+constexpr bool IsCompatibleRealmBuild(uint32 clientBuild, uint32 realmBuild)
+{
+    return clientBuild == realmBuild
+        || (clientBuild == WOTLK_ZHCN_CLIENT_BUILD && realmBuild == WOTLK_CLIENT_BUILD)
+        || (clientBuild == WOTLK_CLIENT_BUILD && realmBuild == WOTLK_ZHCN_CLIENT_BUILD);
+}
+
 enum RealmFlags
 {
     REALM_FLAG_NONE             = 0x00,

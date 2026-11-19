@@ -1,7 +1,49 @@
 [worldserver]
 
-# Opt-in human-to-playerbot whispers. No gameplay commands are executed.
+# Opt-in human-to-playerbot chat. No gameplay commands are executed.
 BotMinds.Enable = 0
+
+# Public chat in ordinary five-player parties (no raids or battleground groups).
+# One online party bot responds, regardless of map, zone or distance.
+# Mention its name to address it; for two minutes after
+# a reply, an unaddressed message continues with the last bot that spoke.
+# With only one online human in the party, no name mention is required.
+# With multiple humans and no recent bot speaker, a name or class mention is required.
+# Names take priority over class aliases (DK/死骑, XD, FS, ZS, SM, DZ, MS, LR, QS, SS).
+# ASCII aliases are case-insensitive. An unavailable addressed class never falls
+# back to another class; with several matching bots, only one responds.
+# Party history is separate from whispers and changes when the party roster changes.
+BotMinds.PartyChat = 0
+
+# Public nearby /say chat, including bots outside your party.
+# Mention exactly one nearby bot's name, or select a bot and speak.
+# Names and class aliases take priority over selection and recent speakers.
+# With no selected target, an unaddressed message continues your last nearby bot
+# conversation for two minutes.
+# With only one online human in an ordinary party, a nearby party bot can also
+# answer an unaddressed message without a recent conversation.
+# Selecting a human/NPC or an unavailable bot prevents this fallback.
+# Bots must be friendly, alive, mutually visible and within ListenRange.Say.
+# Nearby history is separate from whispers/party chat and scoped to bot, human,
+# map and zone. Replies are audible to other nearby players.
+BotMinds.NearbyChat = 0
+
+# After a human crosses a zone boundary, a nearby party bot can start a conversation
+# about the zone. Requires Enable and PartyChat. Initial login establishes a baseline.
+# The bot must be alive, within 60 yards and in the same zone; neither companion can
+# be in combat, teleporting or in flight. Movement between subareas is allowed.
+# Events expire two minutes after arrival or the existing travel cooldown, whichever is later.
+BotMinds.AmbientTravel = 0
+BotMinds.TravelDelaySec = 15
+# Only travel comments start this cooldown; ordinary party replies use the quiet-time checks.
+BotMinds.TravelCooldownSec = 300
+# Send spontaneous travel comments one sentence at a time, 2-10 seconds apart.
+# Each sentence rechecks the original party, location and combat restrictions.
+BotMinds.AmbientSentenceDelaySec = 3
+
+# Ambient travel uses at most one quarter of MaxCallsPerMinute (minimum one).
+# A bot avoids repeating its zone topic for 24 hours within the same party history.
+# Up to 32 observed map/zone visits per conversation are saved in MemoryFile.
 
 # OpenAI-compatible HTTPS endpoint. API keys are read only by the network worker.
 BotMinds.ApiHost = "maas.qianwenaiapi.com"
@@ -20,7 +62,13 @@ BotMinds.MaxCallsPerMinute = 30
 BotMinds.PerPlayerCooldownSec = 2
 BotMinds.MaxQueue = 16
 BotMinds.MaxTokens = 512
+# Maximum characters per spoken sentence (1-80), rather than per entire answer.
 BotMinds.MaxReplyChars = 80
+# All replies (whisper, nearby and party) are delivered as separate short sentences.
+# A follow-up interrupts the remaining sentences in that conversation.
+BotMinds.MaxReplySentences = 4
+# Ordinary reply pause, 2-10 seconds. Ambient travel retains its separate delay above.
+BotMinds.SentenceDelaySec = 3
 BotMinds.HistoryTurns = 4
 BotMinds.MaxConversations = 256
 BotMinds.CommandPrefix = "!"

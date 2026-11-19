@@ -32,6 +32,7 @@
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Hyperlinks.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -456,7 +457,10 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
                             LOG_DEBUG("network", "Delaying processing of message with status STATUS_LOGGEDIN: No players in the world for account id {}", GetAccountId());
                         }
                     }
-                    else if (_player->IsInWorld())
+                    else if (_player->IsInWorld() || (_player->GetBGData().replacementBot &&
+                        (opcode == CMSG_BATTLEFIELD_PORT || opcode == CMSG_LEAVE_BATTLEFIELD)) ||
+                        ((opcode == CMSG_LFG_LEAVE || opcode == CMSG_GROUP_DISBAND) &&
+                            sLFGMgr->HasDungeonReplacementTransfer(_player->GetGUID())))
                     {
                         if (!sScriptMgr->CanPacketReceive(this, *packet))
                             break;
@@ -685,6 +689,14 @@ void WorldSession::SendPlayTimeWarning(PlayTimeFlag flag, int32 playTimeRemainin
 /// %Log the player out
 void WorldSession::LogoutPlayer(bool save, bool redirecting)
 {
+    if (_player && _player->GetBGData().replacementBot)
+    {
+        auto queueType = BattlegroundMgr::BGQueueTypeId(_player->GetBattlegroundTypeId(), 0);
+        sBattlegroundMgr->GetBattlegroundQueue(queueType).CancelReplacementTransfer(_player);
+    }
+    if (_player)
+        sLFGMgr->CancelDungeonReplacementTransfer(_player);
+
     // finish pending transfers before starting the logout
     while (_player && _player->IsBeingTeleportedFar())
         HandleMoveWorldportAck();
@@ -1425,7 +1437,7 @@ void WorldSession::InitWarden(SessionKey const& k, std::string const& os)
 {
     if (os == "Win")
     {
-        _warden = std::make_unique<WardenWin>();
+        _warden = std::make_unique<WardenWin>(m_Socket ? m_Socket->GetClientBuild() : 0);
         _warden->Init(this, k);
     }
     else if (os == "OSX")

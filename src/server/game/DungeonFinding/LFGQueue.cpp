@@ -20,13 +20,19 @@
 #include "DBCStores.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupMgr.h"
 #include "InstanceScript.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "World.h"
+#include "WorldSession.h"
+#include <algorithm>
+#include <iterator>
+#include <vector>
 
 namespace lfg
 {
@@ -117,6 +123,11 @@ namespace lfg
         LfgQueueDataContainer::iterator it = QueueDataStore.find(guid);
         if (it != QueueDataStore.end())
             QueueDataStore.erase(it);
+    }
+
+    LfgDungeonSet const& LFGQueue::GetQueueDungeons(ObjectGuid guid) const
+    {
+        return QueueDataStore.at(guid).dungeons;
     }
 
     void LFGQueue::UpdateWaitTimeAvg(int32 waitTime, uint32 dungeonId)
@@ -412,8 +423,16 @@ namespace lfg
         if (!sLFGMgr->AllQueued(check)) // can't create proposal
             return LFG_COMPATIBILITY_PENDING;
 
+        if (proposal.group && sLFGMgr->HasPendingDungeonReplacement(proposal.group))
+            return LFG_COMPATIBILITY_PENDING;
+
+        PreferQueuedPlayers(proposal.queues, proposalRoles, proposalGroups, proposalDungeons);
         if (!sScriptMgr->CanCreateLfgProposal(proposal.queues))
             return LFG_INCOMPATIBLES_REJECTED_BY_SCRIPT;
+
+        for (ObjectGuid guid : strGuids.guids)
+            if (guid && !proposal.queues.hasGuid(guid))
+                proposal.queuedBotsReplaced.insert(guid);
 
         // Create a new proposal
         proposal.cancelTime = GameTime::GetGameTime().count() + LFG_TIME_PROPOSAL;
@@ -468,9 +487,165 @@ namespace lfg
         for (uint8 i = 0; i < 5 && proposal.queues.guids[i]; ++i)
             RemoveFromQueue(proposal.queues.guids[i], true);
 
+        for (ObjectGuid bot : proposal.queuedBotsReplaced)
+            RemoveFromQueue(bot, true);
+
         sLFGMgr->AddProposal(proposal);
 
         return LFG_COMPATIBLES_MATCH;
+    }
+
+    void LFGQueue::PreferQueuedPlayers(Lfg5Guids& queues, LfgRolesMap& roles, LfgGroupsMap& groups,
+        LfgDungeonSet& dungeons)
+    {
+        std::vector<ObjectGuid> soloBots;
+        for (auto const& [guid, group] : groups)
+            if (!group)
+                if (Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+                    player && player->GetSession()->IsHeadless())
+                    soloBots.push_back(guid);
+
+        auto findCommonDungeons = [&](LfgDungeonSet common, LfgGuidSet const& displaced)
+        {
+            for (ObjectGuid queued : queues.guids)
+            {
+                if (!queued || displaced.contains(queued))
+                    continue;
+
+                LfgDungeonSet intersection;
+                std::ranges::set_intersection(common, GetQueueDungeons(queued),
+                    std::inserter(intersection, intersection.begin()));
+                common.swap(intersection);
+            }
+            return common;
+        };
+
+        if (soloBots.size() > 1)
+        {
+            std::vector<LfgQueueDataContainer::const_iterator> parties;
+            for (auto candidate = QueueDataStore.cbegin(); candidate != QueueDataStore.cend(); ++candidate)
+            {
+                auto const& [guid, data] = *candidate;
+                if (!guid.IsGroup() || queues.hasGuid(guid) || data.roles.size() < 2 ||
+                    data.roles.size() > soloBots.size() || sLFGMgr->GetState(guid) != LFG_STATE_QUEUED ||
+                    sLFGMgr->IsLfgGroup(guid))
+                    continue;
+
+                Group const* group = sGroupMgr->GetGroupByGUID(guid.GetCounter());
+                if (!group || group->GetMembersCount() != data.roles.size())
+                    continue;
+
+                if (std::ranges::all_of(data.roles, [&](auto const& member)
+                {
+                    Player* player = ObjectAccessor::FindConnectedPlayer(member.first);
+                    return !roles.contains(member.first) && player && !player->GetSession()->IsHeadless() &&
+                        player->GetGroup() == group && !player->InBattleground() && !player->IsBeingTeleported() &&
+                        player->IsInWorld() && !player->GetSession()->IsSocketClosed() &&
+                        !player->GetSession()->IsLoggingOut();
+                }))
+                    parties.push_back(candidate);
+            }
+
+            std::ranges::stable_sort(parties, {}, [](auto candidate) { return candidate->second.joinTime; });
+            for (auto candidate : parties)
+            {
+                auto const& [guid, data] = *candidate;
+                if (data.roles.size() > soloBots.size() || std::ranges::any_of(data.roles, [&](auto const& member)
+                {
+                    return roles.contains(member.first);
+                }))
+                    continue;
+
+                for (size_t mask = 1; mask < (size_t(1) << soloBots.size()); ++mask)
+                {
+                    LfgGuidSet displaced;
+                    for (size_t i = 0; i < soloBots.size(); ++i)
+                        if (mask & (size_t(1) << i))
+                            displaced.insert(soloBots[i]);
+                    if (displaced.size() != data.roles.size())
+                        continue;
+
+                    LfgRolesMap assigned = roles;
+                    for (ObjectGuid bot : displaced)
+                        assigned.erase(bot);
+                    assigned.insert(data.roles.begin(), data.roles.end());
+                    if (!LFGMgr::CheckGroupRoles(assigned) || std::ranges::any_of(data.roles, [&](auto const& member)
+                    {
+                        return std::ranges::any_of(roles, [&](auto const& existing)
+                        {
+                            return !displaced.contains(existing.first) && LFGMgr::HasIgnore(member.first,
+                                existing.first);
+                        });
+                    }))
+                        continue;
+
+                    LfgDungeonSet common = findCommonDungeons(data.dungeons, displaced);
+                    if (common.empty())
+                        continue;
+
+                    for (ObjectGuid bot : displaced)
+                    {
+                        queues.remove(bot);
+                        groups.erase(bot);
+                    }
+                    std::erase_if(soloBots, [&](ObjectGuid bot) { return displaced.contains(bot); });
+                    queues.insert(guid);
+                    for (auto const& [member, role] : data.roles)
+                        groups.emplace(member, guid);
+                    roles.swap(assigned);
+                    dungeons.swap(common);
+                    break;
+                }
+            }
+        }
+
+        // Prefer the longest-waiting compatible player for each available role.
+        for (ObjectGuid bot : soloBots)
+        {
+            uint8 role = roles.at(bot) & ~PLAYER_ROLE_LEADER;
+            LfgGuidSet displaced = {bot};
+            auto bestPlayer = QueueDataStore.end();
+            LfgDungeonSet bestDungeons;
+            for (auto candidate = QueueDataStore.begin(); candidate != QueueDataStore.end(); ++candidate)
+            {
+                auto const& [guid, data] = *candidate;
+                if (!guid.IsPlayer() || roles.contains(guid) || data.roles.size() != 1 ||
+                    data.roles.begin()->first != guid || sLFGMgr->GetState(guid) != LFG_STATE_QUEUED ||
+                    !(data.roles.begin()->second & role))
+                    continue;
+
+                if (bestPlayer != QueueDataStore.end() && data.joinTime >= bestPlayer->second.joinTime)
+                    continue;
+
+                Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+                if (!player || player->GetGroup() || player->InBattleground() || !player->IsInWorld() ||
+                    player->IsBeingTeleported() || player->GetSession()->IsHeadless() ||
+                    player->GetSession()->IsLoggingOut() || player->GetSession()->IsSocketClosed())
+                    continue;
+
+                LfgDungeonSet commonDungeons = findCommonDungeons(data.dungeons, displaced);
+                if (commonDungeons.empty() || std::ranges::any_of(roles, [bot, guid](auto const& member)
+                {
+                    return member.first != bot && LFGMgr::HasIgnore(guid, member.first);
+                }))
+                    continue;
+
+                bestPlayer = candidate;
+                bestDungeons.swap(commonDungeons);
+            }
+
+            if (bestPlayer == QueueDataStore.end())
+                continue;
+
+            auto const& [guid, data] = *bestPlayer;
+            queues.remove(bot);
+            queues.insert(guid);
+            groups.erase(bot);
+            groups.emplace(guid, ObjectGuid::Empty);
+            roles.erase(bot);
+            roles.emplace(guid, role | (data.roles.begin()->second & PLAYER_ROLE_LEADER));
+            dungeons.swap(bestDungeons);
+        }
     }
 
     void LFGQueue::UpdateQueueTimers(uint32 diff)
@@ -501,6 +676,12 @@ namespace lfg
         {
             for (LfgQueueDataContainer::iterator itQueue = QueueDataStore.begin(); itQueue != QueueDataStore.end(); )
             {
+                if (sLFGMgr->GetState(itQueue->first) != LFG_STATE_QUEUED)
+                {
+                    ++itQueue;
+                    continue;
+                }
+
                 if (currTime - itQueue->second.joinTime > 2 * HOUR)
                 {
                     ObjectGuid guid = itQueue->first;
@@ -525,6 +706,9 @@ namespace lfg
         // LOG_TRACE("lfg", "Updating queue timers...");
         for (LfgQueueDataContainer::iterator itQueue = QueueDataStore.begin(); itQueue != QueueDataStore.end(); ++itQueue)
         {
+            if (sLFGMgr->GetState(itQueue->first) != LFG_STATE_QUEUED)
+                continue;
+
             LfgQueueData& queueinfo = itQueue->second;
             uint32 dungeonId = (*queueinfo.dungeons.begin());
             uint32 queuedTime = uint32(currTime - queueinfo.joinTime);

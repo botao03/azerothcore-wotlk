@@ -4227,14 +4227,16 @@ void Spell::EffectSanctuary(SpellEffIndex /*effIndex*/)
 
     unitTarget->GetThreatMgr().EvaluateSuppressed();
 
-    if (unitTarget->IsPlayer() && !unitTarget->GetMap()->IsDungeon())
+    bool const isVanish = m_spellInfo->SpellFamilyName == SPELLFAMILY_ROGUE &&
+        (m_spellInfo->SpellFamilyFlags[0] & SPELLFAMILYFLAG_ROGUE_VANISH);
+    if (unitTarget->IsPlayer() && (isVanish || !unitTarget->GetMap()->IsDungeon()))
     {
-        // stop all pve combat for players outside dungeons, suppress pvp combat
+        // Vanish also ends the rogue's PvE combat in dungeons.
         unitTarget->CombatStop(false, false);
     }
     else
     {
-        // in dungeons (or for nonplayers), reset this unit on all enemies' threat lists
+        // Reset this unit on all enemies' threat lists.
         for (auto const& pair : unitTarget->GetThreatMgr().GetThreatenedByMeList())
             pair.second->ScaleThreat(0.0f);
     }

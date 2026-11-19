@@ -1123,7 +1123,8 @@ enum SpellCastResult : uint8
     SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED = 186,
     SPELL_FAILED_UNKNOWN = 187, // actually doesn't exist in client
 
-    SPELL_CAST_OK = 255 // custom value, must not be sent to client
+    SPELL_CAST_OK = 255, // custom value, must not be sent to client
+    SPELL_FAILED_TARGET_IS_UNDEAD = 254 // Server-only result, converted before sending to the client
 };
 
 enum SpellCustomErrors

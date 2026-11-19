@@ -87,6 +87,7 @@ public:
 
     bool IsLoggingPackets() const { return _loggingPackets; }
     void SetPacketLogging(bool state) { _loggingPackets = state; }
+    uint16 GetClientBuild() const { return _clientBuild; }
 
 protected:
     void OnClose() override;
@@ -137,6 +138,7 @@ private:
     QueryCallbackProcessor _queryProcessor;
     std::string _ipCountry;
 
+    uint16 _clientBuild = 0;
     bool _loggingPackets;
 };
 

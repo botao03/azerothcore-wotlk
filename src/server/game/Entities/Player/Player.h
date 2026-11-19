@@ -1036,6 +1036,7 @@ struct BGData
     uint32 bgQueueSlot{PLAYER_MAX_BATTLEGROUND_QUEUES};
     bool isInvited{false};
     bool bgIsRandom{false};
+    ObjectGuid replacementBot;
 
     GuidSet            bgAfkReporter;
     uint8              bgAfkReportedCount{0};
@@ -1117,6 +1118,7 @@ public:
     void SummonIfPossible(bool agree, ObjectGuid summoner_guid);
     [[nodiscard]] time_t GetSummonExpireTimer() const { return m_summon_expire; }
 
+    [[nodiscard]] static bool IsRaceClassAllowedForCreation(uint8 race, uint8 playerClass);
     bool Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo);
 
     void Update(uint32 time) override;
@@ -1821,7 +1823,8 @@ public:
     [[nodiscard]] bool HasSpellCooldown(uint32 spell_id) const override;
     [[nodiscard]] bool HasSpellItemCooldown(uint32 spell_id, uint32 itemid) const override;
     [[nodiscard]] uint32 GetSpellCooldownDelay(uint32 spell_id) const;
-    void AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 itemId, Spell* spell = nullptr, bool infinityCooldown = false);
+    void AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 itemId, Spell* spell = nullptr,
+        bool infinityCooldown = false, WorldPacket* cooldownAdjustment = nullptr);
     void AddSpellCooldown(uint32 spell_id, uint32 itemid, uint32 end_time, bool needSendToClient = false, bool forceSendToSpectator = false) override;
     void _AddSpellCooldown(uint32 spell_id, uint16 categoryId, uint32 itemid, uint32 end_time, bool needSendToClient = false, bool forceSendToSpectator = false);
     void ModifySpellCooldown(uint32 spellId, int32 cooldown);
@@ -2992,6 +2995,10 @@ protected:
     bool m_needZoneUpdate;
 
 private:
+    [[nodiscard]] bool IsSpellDisabledForRace(uint32 spellId) const;
+    void BuildCooldownAdjustmentPacket(WorldPacket& data, uint32 spellId, int32 adjustment) const;
+    void SendEngineeringCooldownUpdate(std::string_view update) const;
+
     // internal common parts for CanStore/StoreItem functions
     InventoryResult CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool swap, Item* pSrcItem) const;
     InventoryResult CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, bool non_specialized, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;

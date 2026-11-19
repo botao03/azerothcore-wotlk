@@ -24,11 +24,14 @@
 #include "Chat.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "InstanceExitCleanup.h"
 #include "Language.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include <algorithm>
 #include <unordered_map>
 
 #include "BattlegroundUtils.h"
@@ -142,6 +145,7 @@ GroupQueueInfo* BattlegroundQueue::AddGroup(Player* leader, Group* group, Battle
     ginfo->ArenaType                    = arenaType;
     ginfo->ArenaTeamId                  = arenaTeamId;
     ginfo->IsRated                      = isRated;
+    ginfo->IsBotOnly                    = leader->GetSession()->IsHeadless();
     ginfo->IsInvitedToBGInstanceGUID    = 0;
     ginfo->JoinTime                     = GameTime::GetGameTimeMS().count();
     ginfo->RemoveInviteTime             = 0;
@@ -181,6 +185,7 @@ GroupQueueInfo* BattlegroundQueue::AddGroup(Player* leader, Group* group, Battle
             ASSERT(m_QueuedPlayers.count(member->GetGUID()) == 0);
             m_QueuedPlayers[member->GetGUID()] = ginfo;
             ginfo->Players.emplace(member->GetGUID());
+            ginfo->IsBotOnly &= member->GetSession()->IsHeadless();
         });
     }
     else
@@ -191,7 +196,17 @@ GroupQueueInfo* BattlegroundQueue::AddGroup(Player* leader, Group* group, Battle
     }
 
     //add GroupInfo to m_QueuedGroups
-    m_QueuedGroups[bracketId][index].push_back(ginfo);
+    GroupsQueueType& queuedGroups = m_QueuedGroups[bracketId][index];
+    if (!arenaType && !ginfo->IsBotOnly && bracketEntry->minLevel >= DEFAULT_MAX_LEVEL)
+    {
+        auto firstBotGroup = std::find_if(queuedGroups.begin(), queuedGroups.end(), [](GroupQueueInfo const* queued)
+        {
+            return queued->IsBotOnly && !queued->IsInvitedToBGInstanceGUID;
+        });
+        queuedGroups.insert(firstBotGroup, ginfo);
+    }
+    else
+        queuedGroups.push_back(ginfo);
 
     // announce world (this doesn't need mutex)
     SendJoinMessageArenaQueue(leader, ginfo, bracketEntry, isRated);
@@ -307,6 +322,7 @@ void BattlegroundQueue::RemovePlayer(ObjectGuid guid, bool decreaseInvitedCount)
     ASSERT(pitr != groupInfo->Players.end());
     if (pitr != groupInfo->Players.end())
         groupInfo->Players.erase(pitr);
+    bool reservedBot = groupInfo->BotReplacements.erase(guid) != 0;
 
     // if invited to bg, and should decrease invited count, then do it
     if (decreaseInvitedCount && groupInfo->IsInvitedToBGInstanceGUID)
@@ -315,11 +331,12 @@ void BattlegroundQueue::RemovePlayer(ObjectGuid guid, bool decreaseInvitedCount)
         {
             bg->DecreaseInvitedCount(groupInfo->teamId);
 
-            // re-enqueue BG if free slots reopened due to invite expiration
-            if (bg->HasFreeSlots())
-            {
+            bool hasFreeSlots = bg->HasFreeSlots();
+            if (hasFreeSlots)
                 bg->AddToBGFreeSlotQueue();
 
+            if (hasFreeSlots || (reservedBot && bg->GetStatus() < STATUS_WAIT_LEAVE))
+            {
                 BattlegroundQueueTypeId queueTypeId =
                     BattlegroundMgr::BGQueueTypeId(bg->GetBgTypeID(), bg->GetArenaType());
 
@@ -785,6 +802,206 @@ bool BattlegroundQueue::CheckSkirmishForSameFaction(BattlegroundBracketId bracke
 void BattlegroundQueue::UpdateEvents(uint32 diff)
 {
     m_events.Update(diff);
+
+    for (auto itr = _transferringReplacements.begin(); itr != _transferringReplacements.end();)
+    {
+        ObjectGuid guid = *itr++;
+        Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+        if (!player || !player->GetBGData().replacementBot)
+        {
+            _transferringReplacements.erase(guid);
+            continue;
+        }
+
+        time_t started = player->GetSemaphoreTeleportFar();
+        Battleground* bg = player->GetBattleground(true);
+        if (!bg || bg->GetStatus() >= STATUS_WAIT_LEAVE || player->GetSession()->IsSocketClosed() || !started ||
+            GameTime::GetGameTime().count() - started >= INVITE_ACCEPT_WAIT_TIME / IN_MILLISECONDS)
+            CancelReplacementTransfer(player);
+    }
+}
+
+void BattlegroundQueue::SetReplacementTransfer(ObjectGuid guid, bool pending)
+{
+    if (pending)
+        _transferringReplacements.insert(guid);
+    else
+        _transferringReplacements.erase(guid);
+}
+
+bool BattlegroundQueue::CancelReplacementTransfer(Player* player)
+{
+    if (!player->GetBGData().replacementBot)
+        return false;
+
+    BattlegroundQueueTypeId queueType = BattlegroundMgr::BGQueueTypeId(player->GetBattlegroundTypeId(), 0);
+    Battleground* bg = player->GetBattleground(true);
+    if (bg)
+    {
+        bg->DecreaseInvitedCount(player->GetBgTeamId());
+        if (bg->HasFreeSlots())
+            bg->AddToBGFreeSlotQueue();
+        if (bg->GetStatus() < STATUS_WAIT_LEAVE)
+            sBattlegroundMgr->ScheduleQueueUpdate(0, 0, queueType, bg->GetBgTypeID(), bg->GetBracketId());
+    }
+
+    WorldPacket status;
+    sBattlegroundMgr->BuildBattlegroundStatusPacket(&status, bg, player->GetCurrentBattlegroundQueueSlot(),
+        STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
+    player->SendDirectMessage(&status);
+    player->RemoveBattlegroundQueueId(queueType);
+    player->SetBattlegroundId(0, BATTLEGROUND_TYPE_NONE, PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, TEAM_NEUTRAL);
+    if (!player->TeleportToEntryPoint())
+        player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ,
+            player->GetOrientation(), 0, nullptr, !player->IsInWorld());
+    return true;
+}
+
+bool BattlegroundQueue::CompleteBotReplacement(ObjectGuid botGuid, TeamId team, Battleground* bg)
+{
+    auto participant = bg->GetPlayers().find(botGuid);
+    if (participant == bg->GetPlayers().end())
+    {
+        auto queued = m_QueuedPlayers.find(botGuid);
+        if (queued == m_QueuedPlayers.end() || queued->second->IsInvitedToBGInstanceGUID != bg->GetInstanceID())
+        {
+            Player* bot = ObjectAccessor::FindConnectedPlayer(botGuid);
+            return !bot || bot->GetBattlegroundId() != bg->GetInstanceID();
+        }
+
+        Player* bot = ObjectAccessor::FindConnectedPlayer(botGuid);
+        if (!bot || !bot->GetSession()->IsHeadless() || queued->second->teamId != team)
+            return false;
+
+        BattlegroundQueueTypeId queueType = BattlegroundMgr::BGQueueTypeId(bg->GetBgTypeID(), 0);
+        uint32 slot = bot->GetBattlegroundQueueIndex(queueType);
+        RemovePlayer(botGuid, true);
+        bot->RemoveBattlegroundQueueId(queueType);
+        WorldPacket status;
+        sBattlegroundMgr->BuildBattlegroundStatusPacket(&status, bg, slot, STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
+        bot->SendDirectMessage(&status);
+        return true;
+    }
+
+    Player* bot = participant->second;
+    if (bot->GetBgTeamId() != team || !bot->GetSession()->IsHeadless() || !bot->IsInWorld() ||
+        bot->IsBeingTeleported() || bot->GetSession()->IsLoggingOut() ||
+        bot->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key))
+        return false;
+
+    bot->CustomData.Set(InstanceExitCleanupState::Key, new InstanceExitCleanupState());
+    bool left = bot->TeleportToEntryPoint();
+    bot->CustomData.Erase(InstanceExitCleanupState::Key);
+    return left && !bg->GetPlayers().contains(botGuid);
+}
+
+void BattlegroundQueue::InviteClientsToBotBattleground(GroupQueueInfo* group, Battleground* bg)
+{
+    TeamId team = group->teamId;
+    if (team >= TEAM_NEUTRAL || group->Players.size() > bg->GetMaxPlayersPerTeam())
+        return;
+
+    // In even mode the regular fill pass controls increases in team size.
+    uint32 freeSlots = sWorld->getIntConfig(CONFIG_BATTLEGROUND_INVITATION_TYPE) == BG_QUEUE_INVITATION_TYPE_EVEN ?
+        0 : bg->GetFreeSlotsForTeam(team);
+
+    BattlegroundQueueTypeId queueType = BattlegroundMgr::BGQueueTypeId(group->BgTypeId, 0);
+    std::vector<ObjectGuid> clients;
+    for (ObjectGuid guid : group->Players)
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(guid);
+        if (!member || !member->IsInWorld() || member->InBattleground() || member->IsBeingTeleported() ||
+            member->GetSession()->IsLoggingOut() || !member->CanJoinToBattleground(bg) ||
+            (!member->GetSession()->IsHeadless() && member->GetSession()->IsSocketClosed()))
+            return;
+
+        if (!member->GetSession()->IsHeadless())
+            clients.push_back(guid);
+    }
+    if (clients.empty())
+        return;
+
+    if (group->Players.size() <= freeSlots)
+    {
+        InviteGroupToBG(group, bg, team);
+        if (!bg->HasFreeSlots())
+            bg->RemoveFromBGFreeSlotQueue();
+        return;
+    }
+
+    size_t needed = group->Players.size() - freeSlots;
+    GuidSet reservedBots;
+    for (GroupsQueueType const& queue : m_QueuedGroups[group->BracketId])
+        for (GroupQueueInfo const* entry : queue)
+        {
+            if (entry->teamId != team || entry->IsInvitedToBGInstanceGUID != bg->GetInstanceID())
+                continue;
+
+            for (auto const& [player, bot] : entry->BotReplacements)
+                reservedBots.insert(bot);
+        }
+
+    for (ObjectGuid guid : _transferringReplacements)
+        if (Player* player = ObjectAccessor::FindConnectedPlayer(guid); player &&
+            player->GetBattlegroundId() == bg->GetInstanceID() && player->GetBGData().replacementBot)
+            reservedBots.insert(player->GetBGData().replacementBot);
+
+    std::vector<ObjectGuid> reservedSeats;
+    for (GroupsQueueType const& queue : m_QueuedGroups[group->BracketId])
+        for (GroupQueueInfo const* entry : queue)
+        {
+            if (entry->teamId != team || entry->IsInvitedToBGInstanceGUID != bg->GetInstanceID())
+                continue;
+
+            for (ObjectGuid guid : entry->Players)
+                if (!reservedBots.contains(guid))
+                    if (Player* bot = ObjectAccessor::FindConnectedPlayer(guid); bot &&
+                        bot->GetSession()->IsHeadless() && !bot->GetSession()->IsLoggingOut() &&
+                        !bot->InBattleground() && !bot->IsBeingTeleported() &&
+                        bot->IsInvitedForBattlegroundQueueType(queueType))
+                        reservedSeats.push_back(guid);
+        }
+
+    if (reservedSeats.size() < needed)
+        for (auto const& [guid, bot] : bg->GetPlayers())
+            if (!reservedBots.contains(guid) && bot->GetBgTeamId() == team && bot->GetSession()->IsHeadless() &&
+                bot->IsInWorld() && !bot->IsBeingTeleported() && !bot->GetSession()->IsLoggingOut() &&
+                !bot->CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key))
+                reservedSeats.push_back(guid);
+
+    if (std::min(clients.size(), reservedSeats.size()) < needed)
+        return;
+
+    // Keep the bot's existing invitation or seat until the client actually arrives.
+    for (size_t i = 0; i < needed; ++i)
+        group->BotReplacements.emplace(clients[i], reservedSeats[i]);
+
+    InviteGroupToBG(group, bg, team);
+    if (!bg->HasFreeSlots())
+        bg->RemoveFromBGFreeSlotQueue();
+}
+
+void BattlegroundQueue::InviteClientsToBotBattlegrounds(BattlegroundTypeId bgTypeId, BattlegroundBracketId bracketId)
+{
+    std::vector<GroupQueueInfo*> clients;
+    for (GroupsQueueType const& queue : m_QueuedGroups[bracketId])
+        for (GroupQueueInfo* entry : queue)
+            if (entry->BgTypeId == bgTypeId && !entry->IsBotOnly && !entry->IsInvitedToBGInstanceGUID)
+                clients.push_back(entry);
+
+    if (clients.empty())
+        return;
+
+    for (Battleground* bg : sBattlegroundMgr->GetActiveBattlegrounds(bgTypeId, bracketId))
+    {
+        if (!sScriptMgr->CanFillPlayersToBG(this, bg, bracketId))
+            continue;
+
+        for (GroupQueueInfo* group : clients)
+            if (!group->IsInvitedToBGInstanceGUID && bg->GetStatus() < STATUS_WAIT_LEAVE &&
+                sScriptMgr->CanAddGroupToMatchingPool(this, group, 0, bg, bracketId))
+                InviteClientsToBotBattleground(group, bg);
+    }
 }
 
 void BattlegroundQueue::BattlegroundQueueUpdate(uint32 diff, BattlegroundTypeId bgTypeId, BattlegroundBracketId bracket_id, uint8 arenaType, bool isRated, uint32 arenaRating)
@@ -859,6 +1076,9 @@ void BattlegroundQueue::BattlegroundQueueUpdate(uint32 diff, BattlegroundTypeId 
 
     if (!sScriptMgr->OnQueueUpdateValidity(this, diff, bgTypeId, bracket_id, arenaType, isRated, arenaRating))
         return;
+
+    if (!isRated && !arenaType && bracketEntry->minLevel >= DEFAULT_MAX_LEVEL)
+        InviteClientsToBotBattlegrounds(bgTypeId, bracket_id);
 
     m_SelectionPools[TEAM_ALLIANCE].Init();
     m_SelectionPools[TEAM_HORDE].Init();

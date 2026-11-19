@@ -348,6 +348,22 @@ std::vector<Battleground const*> BattlegroundMgr::GetActiveBattlegrounds()
     return result;
 }
 
+std::vector<Battleground*> BattlegroundMgr::GetActiveBattlegrounds(BattlegroundTypeId bgTypeId,
+    BattlegroundBracketId bracketId)
+{
+    std::vector<Battleground*> result;
+    auto type = bgDataStore.find(bgTypeId);
+    if (type == bgDataStore.end())
+        return result;
+
+    for (auto const& [id, bg] : type->second._Battlegrounds)
+        if ((bg->GetStatus() == STATUS_WAIT_JOIN || bg->GetStatus() == STATUS_IN_PROGRESS) &&
+            bg->GetBracketId() == bracketId)
+            result.push_back(bg);
+
+    return result;
+}
+
 uint32 BattlegroundMgr::CreateClientVisibleInstanceId(BattlegroundTypeId bgTypeId, BattlegroundBracketId bracket_id)
 {
     if (IsArenaType(bgTypeId))

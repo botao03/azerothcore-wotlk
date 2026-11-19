@@ -31,6 +31,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "RacialSpells.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -4777,6 +4778,17 @@ void AuraEffect::HandleModCombatSpeedPct(AuraApplication const* aurApp, uint8 mo
         return;
 
     Unit* target = aurApp->GetTarget();
+    if (GetId() == Acore::Racials::Stoneform)
+    {
+        // Convert a reduction in speed to the increase in time used by the haste helpers.
+        float const haste = 100.0f - 10000.0f / (100.0f + GetAmount());
+        target->ApplyCastTimePercentMod(haste, apply);
+        target->ApplyAttackTimePercentMod(BASE_ATTACK, haste, apply);
+        target->ApplyAttackTimePercentMod(OFF_ATTACK, haste, apply);
+        target->ApplyAttackTimePercentMod(RANGED_ATTACK, haste, apply);
+        return;
+    }
+
     int32 spellGroupVal = target->GetHighestExclusiveSameEffectSpellGroupValue(this, SPELL_AURA_MELEE_SLOW);
     if (std::abs(spellGroupVal) >= std::abs(GetAmount()))
         return;
@@ -5160,6 +5172,29 @@ void AuraEffect::HandleAuraDummy(AuraApplication const* aurApp, uint8 mode, bool
 {
     if (!(mode & (AURA_EFFECT_HANDLE_CHANGE_AMOUNT_MASK | AURA_EFFECT_HANDLE_REAPPLY)))
         return;
+
+    bool const stoneform = GetId() == Acore::Racials::Stoneform && GetEffIndex() == EFFECT_2;
+    if (stoneform || (GetId() == Acore::Racials::Quickness && GetEffIndex() == EFFECT_1))
+    {
+        if ((mode & AURA_EFFECT_HANDLE_CHANGE_AMOUNT_MASK) && (apply || mode == AURA_EFFECT_HANDLE_REAL))
+            HandleAuraModDecreaseSpeed(aurApp, mode, apply);
+
+        if (stoneform && mode == AURA_EFFECT_HANDLE_REAL)
+        {
+            // Use the original immunity effects for the lifetime of the form.
+            if (SpellInfo const* immunities = sSpellMgr->GetSpellInfo(Acore::Racials::StoneformImmunity))
+            {
+                for (SpellEffectInfo const& effect : immunities->GetEffects())
+                {
+                    if (apply && aurApp->GetRemoveMode())
+                        break;
+
+                    immunities->ApplyAllSpellImmunitiesTo(aurApp->GetTarget(), &effect, apply);
+                }
+            }
+        }
+        return;
+    }
 
     Unit* target = aurApp->GetTarget();
 

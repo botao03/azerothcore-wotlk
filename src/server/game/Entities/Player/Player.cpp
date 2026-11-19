@@ -67,6 +67,7 @@
 #include "Pet.h"
 #include "PetitionMgr.h"
 #include "QuestDef.h"
+#include "RacialSpells.h"
 #include "RBAC.h"
 #include "Realm.h"
 #include "ReputationMgr.h"
@@ -79,6 +80,7 @@
 #include "SpellAuras.h"
 #include "SpellMgr.h"
 #include "StringConvert.h"
+#include "StringFormat.h"
 #include "TicketMgr.h"
 #include "Tokenize.h"
 #include "Trainer.h"
@@ -96,6 +98,7 @@
 #include "WorldStateDefines.h"
 #include "WorldStatePackets.h"
 #include <cmath>
+#include <iterator>
 #include <queue>
 
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
@@ -483,6 +486,11 @@ void Player::CleanupsBeforeDelete(bool finalCleanup)
     Unit::CleanupsBeforeDelete(finalCleanup);
 }
 
+bool Player::IsRaceClassAllowedForCreation(uint8 race, uint8 playerClass)
+{
+    return race != RACE_UNDEAD_PLAYER || playerClass != CLASS_DEATH_KNIGHT;
+}
+
 bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo)
 {
     // FIXME: outfitId not used in player creating
@@ -491,6 +499,9 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     // also do it in Player::BuildEnumData, Player::LoadFromDB
 
     Object::_Create(guidlow, 0, HighGuid::Player);
+
+    if (!IsRaceClassAllowedForCreation(createInfo->Race, createInfo->Class))
+        return false;
 
     m_name = createInfo->Name;
 
@@ -1530,6 +1541,15 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
         if (!(options & TELE_TO_NOT_LEAVE_COMBAT))
             CombatStop();
 
+        if (mapid == MAP_STRAND_OF_THE_ANCIENTS && m_transport && (options & TELE_TO_SPELL) &&
+            (options & TELE_TO_NOT_LEAVE_TRANSPORT))
+        {
+            Position offset(x, y, z, orientation);
+            m_transport->CalculatePassengerOffset(offset.m_positionX, offset.m_positionY, offset.m_positionZ,
+                &offset.m_orientation);
+            m_movementInfo.transport.pos.Relocate(offset);
+        }
+
         // this will be used instead of the current location in SaveToDB
         teleportStore_dest = WorldLocation(mapid, x, y, z, orientation);
         SetFallInformation(GameTime::GetGameTime().count(), z);
@@ -1648,19 +1668,21 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
 
 bool Player::TeleportToEntryPoint()
 {
+    WorldLocation loc = m_entryPointData.joinPos;
+    if (loc.m_mapId == MAPID_INVALID || (CustomData.Get<InstanceExitCleanupState>(InstanceExitCleanupState::Key) &&
+        loc.GetMapId() == GetMapId()))
+        loc = WorldLocation(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
+
+    // A failed world transfer can leave us unlinked from the map we are returning to.
+    if (!TeleportTo(loc.GetMapId(), loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), loc.GetOrientation(),
+        0, nullptr, !IsInWorld() && loc.GetMapId() == GetMapId()))
+        return false;
+
+    m_entryPointData.joinPos.m_mapId = MAPID_INVALID;
     ScheduleDelayedOperation(DELAYED_BG_MOUNT_RESTORE);
     ScheduleDelayedOperation(DELAYED_BG_TAXI_RESTORE);
     ScheduleDelayedOperation(DELAYED_BG_GROUP_RESTORE);
-
-    WorldLocation loc = m_entryPointData.joinPos;
-    m_entryPointData.joinPos.m_mapId = MAPID_INVALID;
-
-    if (loc.m_mapId == MAPID_INVALID)
-    {
-        return TeleportTo(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
-    }
-
-    return TeleportTo(loc);
+    return true;
 }
 
 void Player::ProcessDelayedOperations()
@@ -2325,6 +2347,11 @@ void Player::SetGMVisible(bool on)
 
 bool Player::IsGroupVisibleFor(Player const* p) const
 {
+    // Duel opponents must use normal stealth and invisibility detection, even in the same group.
+    if (duel && duel->Opponent == p &&
+        (duel->State == DUEL_STATE_COUNTDOWN || duel->State == DUEL_STATE_IN_PROGRESS))
+        return false;
+
     switch (sWorld->getIntConfig(CONFIG_GROUP_VISIBILITY))
     {
         default:
@@ -3243,9 +3270,17 @@ bool Player::CheckSkillLearnedBySpell(uint32 spellId)
     return true;
 }
 
+bool Player::IsSpellDisabledForRace(uint32 spellId) const
+{
+    return spellId == Acore::Racials::WillOfTheForsaken && getRace(true) != RACE_UNDEAD_PLAYER;
+}
+
 bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill /*= false*/,
     bool sendPacket /*= true*/)
 {
+    if (IsSpellDisabledForRace(spellId))
+        return false;
+
     // pussywizard: this can be called to OVERWRITE currently existing spell params! usually to set active = false for lower ranks of a spell
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -11095,12 +11130,17 @@ uint32 Player::GetMaxPersonalArenaRatingRequirement(uint32 minarenaslot) const
     return max_personal_rating;
 }
 
-void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 itemId, Spell* spell, bool infinityCooldown)
+void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 itemId, Spell* spell,
+    bool infinityCooldown, WorldPacket* cooldownAdjustment)
 {
     // init cooldown values
     uint32 cat   = 0;
     int32 rec    = -1;
     int32 catrec = -1;
+    bool const engineeringRacial = itemId && !infinityCooldown && getRace(true) == RACE_GNOME &&
+        HasActiveSpell(Acore::Racials::EngineeringSpecialization);
+    bool engineeringDevice = false;
+    uint32 engineeringEnchantment = 0;
 
     // some special item spells without correct cooldown in SpellInfo
     // cooldown information stored in item prototype
@@ -11110,6 +11150,11 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
     {
         if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
         {
+            if (engineeringRacial)
+                engineeringDevice = proto->RequiredSkill == SKILL_ENGINEERING ||
+                    Acore::Racials::IsEngineeringDevice(itemId) || IsPartOfSkillLine(SKILL_ENGINEERING, spellInfo->Id) ||
+                    (proto->RequiredSpell && IsPartOfSkillLine(SKILL_ENGINEERING, proto->RequiredSpell));
+
             for (uint8 idx = 0; idx < MAX_ITEM_SPELLS; ++idx)
             {
                 if (uint32(proto->Spells[idx].SpellId) == spellInfo->Id)
@@ -11122,6 +11167,24 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             }
         }
     }
+
+    if (engineeringRacial && spell && spell->m_CastItem && rec < 0 && catrec < 0)
+    {
+        Item const* item = spell->m_CastItem;
+        for (uint8 slot = 0; slot < MAX_ENCHANTMENT_SLOT && !engineeringEnchantment; ++slot)
+        {
+            uint32 const enchantmentId = item->GetEnchantmentId(EnchantmentSlot(slot));
+            auto const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchantmentId);
+            if (!enchant || enchant->requiredSkill != SKILL_ENGINEERING)
+                continue;
+
+            for (uint8 effect = 0; effect < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++effect)
+                if (enchant->type[effect] == ITEM_ENCHANTMENT_TYPE_USE_SPELL &&
+                    enchant->spellid[effect] == spellInfo->Id)
+                    engineeringEnchantment = enchantmentId;
+        }
+    }
+    engineeringDevice |= engineeringEnchantment != 0;
 
     // if no cooldown found above then base at DBC data
     if (rec < 0 && catrec < 0)
@@ -11170,6 +11233,20 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             }
         }
 
+        if (engineeringDevice)
+        {
+            int32 const cooldown = std::max(rec, catrec);
+            rec /= 2;
+            catrec /= 2;
+
+            // The client starts its item cooldown on SPELL_GO or COOLDOWN_EVENT. Adjust that entry
+            // afterward so that the change also reaches the client's shared item cooldown.
+            if (cooldown > 0 && cooldownAdjustment)
+                BuildCooldownAdjustmentPacket(*cooldownAdjustment, spellInfo->Id, cooldown / 2 - cooldown);
+
+            needsCooldownPacket = false;
+        }
+
         // replace negative cooldowns by 0
         if (rec < 0) rec = 0;
         if (catrec < 0) catrec = 0;
@@ -11179,13 +11256,14 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             return;
 
         catrecTime = catrec ? catrec : 0;
-        recTime    = rec ? rec : catrecTime;
+        recTime    = engineeringDevice ? std::max<time_t>(rec, catrecTime) : (rec ? rec : catrecTime);
     }
 
     // category spells
     if (cat && catrec > 0)
     {
-        _AddSpellCooldown(spellInfo->Id, 0, itemId, recTime, true, true);
+        uint16 const cooldownCategory = engineeringDevice && recTime == catrecTime ? uint16(cat) : 0;
+        _AddSpellCooldown(spellInfo->Id, cooldownCategory, itemId, recTime, true, true);
         if (needsCooldownPacket)
         {
             WorldPacket data;
@@ -11194,6 +11272,8 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
         }
 
         PacketCooldowns forcedCategoryCooldowns;
+        bool const categoryUsesItem = itemId > 0 && !engineeringEnchantment;
+        std::string engineeringCategorySpells;
 
         SpellCategoryStore::const_iterator i_scstore = sSpellsByCategoryStore.find(cat);
         if (i_scstore != sSpellsByCategoryStore.end())
@@ -11205,8 +11285,8 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
                     continue;
                 }
 
-                // If spell category is applied by item, then other spells should be exists in item templates
-                if ((itemId > 0) != i_scset->first)
+                // Match the source of the category: item templates or engineering enchantment spells.
+                if (categoryUsesItem != i_scset->first)
                 {
                     continue;
                 }
@@ -11218,7 +11298,26 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
                     continue;
                 }
 
+                if (engineeringEnchantment && !Acore::Racials::IsEngineeringEnchantmentSpell(i_scset->second))
+                    continue;
+
+                // Another device's personal cooldown can outlast its shared cooldown.
+                if (engineeringDevice && GetSpellCooldownDelay(i_scset->second) > uint32(catrecTime))
+                    continue;
+
                 _AddSpellCooldown(i_scset->second, cat, itemId, catrecTime, !spellInfo->IsCooldownStartedOnEvent() && catrec && rec && catrec != rec);
+
+                if (engineeringDevice)
+                {
+                    // Keep each message within the client's addon chat limit.
+                    if (engineeringCategorySpells.size() >= 200)
+                    {
+                        SendEngineeringCooldownUpdate(Acore::StringFormat("shared {}{}", catrecTime,
+                            engineeringCategorySpells));
+                        engineeringCategorySpells.clear();
+                    }
+                    Acore::StringFormatTo(std::back_inserter(engineeringCategorySpells), " {}", i_scset->second);
+                }
 
                 if (spellInfo->HasAttribute(SPELL_ATTR0_CU_FORCE_SEND_CATEGORY_COOLDOWNS))
                 {
@@ -11226,6 +11325,9 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
                 }
             }
         }
+
+        if (!engineeringCategorySpells.empty())
+            SendEngineeringCooldownUpdate(Acore::StringFormat("shared {}{}", catrecTime, engineeringCategorySpells));
 
         if (!forcedCategoryCooldowns.empty())
         {
@@ -11249,6 +11351,11 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             }
         }
     }
+
+    // The addon redraws the sweep after the native cooldown packet updates item usability.
+    if (engineeringDevice)
+        SendEngineeringCooldownUpdate(Acore::StringFormat("item {} {} {} {}", itemId, engineeringEnchantment,
+            spellInfo->Id, recTime));
 }
 
 void Player::_AddSpellCooldown(uint32 spellid, uint16 categoryId, uint32 itemid, uint32 end_time, bool needSendToClient, bool forceSendToSpectator)
@@ -11286,24 +11393,42 @@ void Player::ModifySpellCooldown(uint32 spellId, int32 cooldown)
 
     itr->second.end += cooldown;
 
-    WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
+    WorldPacket data;
+    BuildCooldownAdjustmentPacket(data, spellId, cooldown);
+    SendDirectMessage(&data);
+}
+
+void Player::BuildCooldownAdjustmentPacket(WorldPacket& data, uint32 spellId, int32 adjustment) const
+{
+    data.Initialize(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
     data << uint32(spellId);            // Spell ID
     data << GetGUID();                  // Player GUID
-    data << int32(cooldown);            // Cooldown mod in milliseconds
+    data << int32(adjustment);          // Cooldown mod in milliseconds
+}
+
+void Player::SendEngineeringCooldownUpdate(std::string_view update) const
+{
+    WorldPacket data;
+    ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, GetGUID(), GetGUID(),
+        Acore::StringFormat("ACEngCooldown\t{}", update), 0);
     SendDirectMessage(&data);
 }
 
 void Player::SendCooldownEvent(SpellInfo const* spellInfo, uint32 itemId /*= 0*/, Spell* spell /*= nullptr*/, bool setCooldown /*= true*/)
 {
     // start cooldowns at server side, if any
+    WorldPacket cooldownAdjustment;
     if (setCooldown)
-        AddSpellAndCategoryCooldowns(spellInfo, itemId, spell);
+        AddSpellAndCategoryCooldowns(spellInfo, itemId, spell, false, &cooldownAdjustment);
 
     // Send activate cooldown timer (possible 0) at client side
     WorldPacket data(SMSG_COOLDOWN_EVENT, 4 + 8);
     data << uint32(spellInfo->Id);
     data << GetGUID();
     SendDirectMessage(&data);
+
+    if (!cooldownAdjustment.empty())
+        SendDirectMessage(&cooldownAdjustment);
 }
 
 //slot to be excluded while counting
@@ -11651,11 +11776,6 @@ bool Player::IsAlwaysDetectableFor(WorldObject const* seer) const
 {
     if (Unit::IsAlwaysDetectableFor(seer))
         return true;
-
-    if (duel && duel->State != DUEL_STATE_CHALLENGED && duel->Opponent == seer)
-    {
-        return false;
-    }
 
     if (Player const* seerPlayer = seer->ToPlayer())
     {
@@ -12147,6 +12267,10 @@ void Player::LearnDefaultSkills()
 
         LearnDefaultSkill(skillId, itr->Rank);
     }
+
+    // Restore the racial on characters that previously had it removed.
+    if (getRace(true) == RACE_UNDEAD_PLAYER && !HasSpell(Acore::Racials::WillOfTheForsaken))
+        learnSpell(Acore::Racials::WillOfTheForsaken);
 }
 
 void Player::LearnDefaultSkill(uint32 skillId, uint16 rank)
@@ -12587,11 +12711,16 @@ bool Player::InArena() const
 
 void Player::SetBattlegroundId(uint32 id, BattlegroundTypeId bgTypeId, uint32 queueSlot, bool invited, bool isRandom, TeamId teamId)
 {
+    if (m_bgData.replacementBot)
+        sBattlegroundMgr->GetBattlegroundQueue(BattlegroundMgr::BGQueueTypeId(m_bgData.bgTypeID, 0))
+            .SetReplacementTransfer(GetGUID(), false);
+
     m_bgData.bgInstanceID = id;
     m_bgData.bgTypeID = bgTypeId;
     m_bgData.bgQueueSlot = queueSlot;
     m_bgData.isInvited = invited;
     m_bgData.bgIsRandom = isRandom;
+    m_bgData.replacementBot.Clear();
 
     m_bgData.bgTeamId = teamId;
     SetByteValue(PLAYER_BYTES_3, 3, uint8(teamId == TEAM_ALLIANCE ? 1 : 0));
@@ -15102,6 +15231,9 @@ void Player::SendClearCooldown(uint32 spell_id, Unit* target)
     data << uint32(spell_id);
     data << target->GetGUID();
     SendDirectMessage(&data);
+
+    if (target == this && getRace(true) == RACE_GNOME)
+        SendEngineeringCooldownUpdate(Acore::StringFormat("clear {}", spell_id));
 
     if (target == this && NeedSendSpectatorData())
         ArenaSpectator::SendCommand_UInt32Value(FindMap(), GetGUID(), "RCD", spell_id);

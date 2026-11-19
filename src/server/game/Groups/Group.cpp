@@ -2219,6 +2219,10 @@ GroupJoinBattlegroundResult Group::CanJoinBattlegroundQueue(Battleground const* 
         if (memberBracketEntry != bracketEntry)
             return ERR_BATTLEGROUND_JOIN_RANGE_INDEX;
 
+        if (bgTemplate->isBattleground() && member->GetSession()->IsHeadless() &&
+            (member->GetLevel() < DEFAULT_MAX_LEVEL || memberBracketEntry->minLevel < DEFAULT_MAX_LEVEL))
+            return ERR_BATTLEGROUND_JOIN_FAILED;
+
         // check for deserter debuff in case not arena queue
         if (bgTemplate->GetBgTypeID() != BATTLEGROUND_AA && !member->CanJoinToBattleground(bgTemplate))
             return ERR_GROUP_JOIN_BATTLEGROUND_DESERTERS;
@@ -2495,10 +2499,20 @@ void Group::SetLootThreshold(ItemQualities threshold)
 void Group::SetLfgRoles(ObjectGuid guid, const uint8 roles)
 {
     member_witerator slot = _getMemberWSlot(guid);
-    if (slot == m_memberSlots.end())
+    if (slot == m_memberSlots.end() || slot->roles == roles)
         return;
 
     slot->roles = roles;
+    if (isLFGGroup())
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_GROUP_MEMBER);
+        stmt->SetData(0, GetGUID().GetCounter());
+        stmt->SetData(1, guid.GetCounter());
+        stmt->SetData(2, slot->flags);
+        stmt->SetData(3, slot->group);
+        stmt->SetData(4, roles);
+        CharacterDatabase.Execute(stmt);
+    }
     SendUpdate();
 }
 
