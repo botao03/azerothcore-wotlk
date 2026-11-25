@@ -1,0 +1,17 @@
+{
+  "action_id": "action-110",
+  "world_epoch": "boot-c73",
+  "status": "succeeded",
+  "status_revision": 4,
+  "evidence": {
+    "verifier": "wow.arrival/v1",
+    "actor_ref": "character:opaque-001",
+    "destination_ref": "poi:meeting-1",
+    "distance": 2.1,
+    "observed_tick": 19420
+  },
+  "effects": {
+    "movement_stopped": true
+  },
+  "error": null
+}

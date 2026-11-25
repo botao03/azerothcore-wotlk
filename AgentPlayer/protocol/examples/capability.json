@@ -1,0 +1,28 @@
+{
+  "name": "wow.move_to",
+  "version": "1",
+  "execution": "long_running",
+  "resources": [
+    "movement"
+  ],
+  "cancellation": "cooperative",
+  "retry": "reconcile_required",
+  "completion": "bridge_verified_arrival",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "destination_ref",
+      "arrival_radius"
+    ],
+    "properties": {
+      "destination_ref": {
+        "type": "string"
+      },
+      "arrival_radius": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    },
+    "additionalProperties": false
+  }
+}

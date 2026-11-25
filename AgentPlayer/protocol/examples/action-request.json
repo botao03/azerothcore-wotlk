@@ -1,0 +1,32 @@
+{
+  "protocol": "aip/0.1",
+  "request_id": "request-110",
+  "action_id": "action-110",
+  "session_id": "session-42",
+  "binding_id": "binding-7",
+  "actor_ref": "character:opaque-001",
+  "world_epoch": "boot-c73",
+  "plan_ref": {
+    "id": "plan-5",
+    "revision": 3,
+    "task_id": "task-2"
+  },
+  "control": {
+    "lease_id": "lease-9",
+    "fence_token": 12
+  },
+  "capability": {
+    "name": "wow.move_to",
+    "version": "1"
+  },
+  "arguments": {
+    "destination_ref": "poi:meeting-1",
+    "arrival_radius": 4
+  },
+  "guards": {
+    "required_map_ref": "map:current",
+    "require_alive": true
+  },
+  "latest_start_at": "2026-11-25T02:00:10Z",
+  "max_duration_ms": 120000
+}

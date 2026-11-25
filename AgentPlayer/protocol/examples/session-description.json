@@ -1,0 +1,25 @@
+{
+  "protocol": "aip/0.1",
+  "session_id": "session-42",
+  "game_id": "wow",
+  "game_instance_id": "realm-local",
+  "world_epoch": "boot-c73",
+  "adapter_version": "0.1.0",
+  "game_ruleset": "wotlk-local-r1",
+  "actor_refs": [
+    "character:opaque-001"
+  ],
+  "clock": {
+    "mode": "realtime",
+    "unit": "tick"
+  },
+  "features": {
+    "event_cursor": true,
+    "action_status": true,
+    "control_fencing": true
+  },
+  "ledger": {
+    "durability": "world_epoch",
+    "retry_window_seconds": 600
+  }
+}
