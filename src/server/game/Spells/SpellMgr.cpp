@@ -24,7 +24,6 @@
 #include "InstanceScript.h"
 #include "ObjectMgr.h"
 #include "Player.h"
-#include "RacialSpells.h"
 #include "RaceMgr.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -35,24 +34,6 @@
 #include "World.h"
 
 #include <algorithm>
-#include <unordered_set>
-#include <utility>
-
-namespace
-{
-std::unordered_set<uint32> EngineeringDevices;
-std::unordered_set<uint32> EngineeringEnchantmentSpells;
-}
-
-bool Acore::Racials::IsEngineeringDevice(uint32 itemId)
-{
-    return EngineeringDevices.contains(itemId);
-}
-
-bool Acore::Racials::IsEngineeringEnchantmentSpell(uint32 spellId)
-{
-    return EngineeringEnchantmentSpells.contains(spellId);
-}
 
 bool IsPrimaryProfessionSkill(uint32 skill)
 {
@@ -3043,100 +3024,10 @@ void SpellMgr::LoadSpellInfoStore()
     uint32 oldMSTime = getMSTime();
 
     UnloadSpellInfoStore();
-    mSpellInfoMap.resize(std::max<uint32>(sSpellStore.GetNumRows(), Acore::Racials::EveryManForHimselfBonus + 1), nullptr);
+    mSpellInfoMap.resize(sSpellStore.GetNumRows(), nullptr);
 
     for (SpellEntry const* spellEntry : sSpellStore)
         mSpellInfoMap[spellEntry->Id] = new SpellInfo(spellEntry);
-
-    using namespace Acore::Racials;
-    ASSERT(!GetSpellInfo(StoneformImmunity) && !GetSpellInfo(ShadowmeldStealth));
-    if (SpellEntry const* original = sSpellStore.LookupEntry(Stoneform))
-    {
-        SpellEntry immunity = *original;
-        immunity.Id = StoneformImmunity;
-        immunity.RecoveryTime = 0;
-        mSpellInfoMap[StoneformImmunity] = new SpellInfo(&immunity);
-    }
-
-    if (SpellEntry const* original = sSpellStore.LookupEntry(Shadowmeld))
-    {
-        SpellEntry stealth = *original;
-        stealth.Id = ShadowmeldStealth;
-        stealth.Attributes = SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL;
-        stealth.AttributesEx = SPELL_ATTR1_ALLOW_WHILE_STEALTHED;
-        stealth.AttributesEx2 = 0;
-        stealth.AttributesEx3 = SPELL_ATTR3_ONLY_ON_PLAYER;
-        stealth.Dispel = DISPEL_NONE;
-        stealth.RecoveryTime = 0;
-        stealth.InterruptFlags = 0;
-        stealth.AuraInterruptFlags = AURA_INTERRUPT_FLAG_TAKE_DAMAGE |
-            AURA_INTERRUPT_FLAG_CAST | AURA_INTERRUPT_FLAG_MELEE_ATTACK | AURA_INTERRUPT_FLAG_SPELL_ATTACK |
-            AURA_INTERRUPT_FLAG_MOUNT | AURA_INTERRUPT_FLAG_CHANGE_MAP | AURA_INTERRUPT_FLAG_TELEPORTED;
-        stealth.Effect = { SPELL_EFFECT_APPLY_AURA, 0, 0 };
-        stealth.EffectImplicitTargetA = { TARGET_UNIT_CASTER, 0, 0 };
-        stealth.EffectImplicitTargetB = {};
-        stealth.EffectApplyAuraName = { SPELL_AURA_MOD_STEALTH, 0, 0 };
-        stealth.EffectDieSides = {};
-        stealth.EffectRealPointsPerLevel = {};
-        stealth.EffectBasePoints = {};
-        mSpellInfoMap[ShadowmeldStealth] = new SpellInfo(&stealth);
-    }
-
-    for (auto const& [id, racial] : {std::pair{BloodFuryBonus, BloodFuryHybrid},
-        std::pair{EveryManForHimselfBonus, EveryManForHimself}})
-    {
-        ASSERT(!GetSpellInfo(id));
-        if (SpellEntry const* original = sSpellStore.LookupEntry(racial))
-        {
-            SpellEntry bonus{};
-            bonus.Id = id;
-            bonus.Attributes = SPELL_ATTR0_NO_AURA_CANCEL;
-            bonus.AttributesEx3 = SPELL_ATTR3_ONLY_ON_PLAYER;
-            bonus.AttributesEx4 = SPELL_ATTR4_CANNOT_BE_STOLEN;
-            bonus.DurationIndex = 21; // Permanent until the player changes health bracket.
-            bonus.RangeIndex = 1;
-            bonus.StackAmount = HealthBonusMaxStacks;
-            bonus.EquippedItemClass = -1;
-            bonus.Effect[EFFECT_0] = SPELL_EFFECT_APPLY_AURA;
-            bonus.EffectImplicitTargetA[EFFECT_0] = TARGET_UNIT_CASTER;
-            if (id == EveryManForHimselfBonus)
-            {
-                bonus.EffectApplyAuraName[EFFECT_0] = SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN;
-                bonus.EffectBasePoints[EFFECT_0] = -HealthBonusPerStack;
-                bonus.EffectMiscValue[EFFECT_0] = SPELL_SCHOOL_MASK_ALL;
-            }
-            else
-            {
-                bonus.EffectApplyAuraName[EFFECT_0] = SPELL_AURA_DUMMY;
-                bonus.EffectBasePoints[EFFECT_0] = HealthBonusPerStack;
-            }
-            bonus.SchoolMask = SPELL_SCHOOL_MASK_NORMAL;
-            bonus.SpellName = original->SpellName;
-            bonus.SpellIconID = original->SpellIconID;
-            bonus.ActiveIconID = original->ActiveIconID;
-            mSpellInfoMap[id] = new SpellInfo(&bonus);
-        }
-    }
-
-    EngineeringEnchantmentSpells.clear();
-    for (SpellItemEnchantmentEntry const* enchantment : sSpellItemEnchantmentStore)
-        if (enchantment->requiredSkill == SKILL_ENGINEERING)
-            for (uint8 effect = 0; effect < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++effect)
-                if (enchantment->type[effect] == ITEM_ENCHANTMENT_TYPE_USE_SPELL && enchantment->spellid[effect])
-                    EngineeringEnchantmentSpells.insert(enchantment->spellid[effect]);
-
-    EngineeringDevices.clear();
-    for (SkillLineAbilityEntry const* ability : sSkillLineAbilityStore)
-    {
-        if (ability->SkillLine != SKILL_ENGINEERING)
-            continue;
-
-        if (SpellInfo const* recipe = GetSpellInfo(ability->Spell))
-            for (auto const& effect : recipe->GetEffects())
-                if (effect.ItemType && (effect.IsEffect(SPELL_EFFECT_CREATE_ITEM) ||
-                    effect.IsEffect(SPELL_EFFECT_CREATE_ITEM_2)))
-                    EngineeringDevices.insert(effect.ItemType);
-    }
 
     for (uint32 spellIndex = 0; spellIndex < GetSpellInfoStoreSize(); ++spellIndex)
     {

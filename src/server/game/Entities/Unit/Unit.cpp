@@ -55,7 +55,6 @@
 #include "PetAI.h"
 #include "PetPackets.h"
 #include "Player.h"
-#include "RacialSpells.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -8832,11 +8831,11 @@ int32 Unit::SpellBaseDamageBonusDone(SpellSchoolMask schoolMask)
                 aurEff->GetSpellInfo()->EquippedItemInventoryTypeMask == 0;
     });
 
-    if (Player* player = ToPlayer())
+    if (IsPlayer())
     {
         // Base value
-        DoneAdvertisedBenefit += player->GetBaseSpellPowerBonus();
-        DoneAdvertisedBenefit += player->GetBaseSpellDamageBonus();
+        DoneAdvertisedBenefit += ToPlayer()->GetBaseSpellPowerBonus();
+        DoneAdvertisedBenefit += ToPlayer()->GetBaseSpellDamageBonus();
 
         // Damage bonus from stats
         AuraEffectList const& mDamageDoneOfStatPercent = GetAuraEffectsByType(SPELL_AURA_MOD_SPELL_DAMAGE_OF_STAT_PERCENT);
@@ -8849,10 +8848,7 @@ int32 Unit::SpellBaseDamageBonusDone(SpellSchoolMask schoolMask)
                 DoneAdvertisedBenefit += int32(CalculatePct(GetStat(usedStat), (*i)->GetAmount()));
             }
         }
-        if (player->getRace(true) == RACE_ORC)
-            AddPct(DoneAdvertisedBenefit, Acore::Racials::GetHealthBonus(*player));
-
-        // Attack power already includes Blood Fury.
+        // ... and attack power
         DoneAdvertisedBenefit += int32(CalculatePct(GetTotalAttackPowerValue(BASE_ATTACK), GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_DAMAGE_OF_ATTACK_POWER, schoolMask)));
     }
     return DoneAdvertisedBenefit;
@@ -9591,11 +9587,11 @@ int32 Unit::SpellBaseHealingBonusDone(SpellSchoolMask schoolMask)
     });
 
     // Healing bonus of spirit, intellect and strength
-    if (Player* player = ToPlayer())
+    if (IsPlayer())
     {
         // Base value
-        AdvertisedBenefit += player->GetBaseSpellPowerBonus();
-        AdvertisedBenefit += player->GetBaseSpellHealingBonus();
+        AdvertisedBenefit += ToPlayer()->GetBaseSpellPowerBonus();
+        AdvertisedBenefit += ToPlayer()->GetBaseSpellHealingBonus();
 
         // Healing bonus from stats
         AuraEffectList const& mHealingDoneOfStatPercent = GetAuraEffectsByType(SPELL_AURA_MOD_SPELL_HEALING_OF_STAT_PERCENT);
@@ -9606,10 +9602,7 @@ int32 Unit::SpellBaseHealingBonusDone(SpellSchoolMask schoolMask)
             AdvertisedBenefit += int32(CalculatePct(GetStat(usedStat), (*i)->GetAmount()));
         }
 
-        if (player->getRace(true) == RACE_ORC)
-            AddPct(AdvertisedBenefit, Acore::Racials::GetHealthBonus(*player));
-
-        // Attack power already includes Blood Fury.
+        // ... and attack power
         AdvertisedBenefit += int32(CalculatePct(GetTotalAttackPowerValue(BASE_ATTACK), GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_HEALING_OF_ATTACK_POWER, schoolMask)));
     }
     return AdvertisedBenefit;
@@ -9879,12 +9872,6 @@ bool Unit::IsImmunedToSpellEffect(SpellInfo const* spellInfo, uint32 index, Worl
 
     if (spellInfo->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) && !HasSpiritOfRedemptionAura())
         return false;
-
-    // Turn Evil also applies a fear aura, but uses MECHANIC_TURN.
-    if (spellInfo->Effects[index].IsAura() && spellInfo->GetEffectMechanic(index) == MECHANIC_FEAR &&
-        !spellInfo->HasAttribute(SPELL_ATTR0_CU_BYPASS_MECHANIC_IMMUNITY) &&
-        IsPlayer() && getRace(true) == RACE_UNDEAD_PLAYER && GetCreatureType() == CREATURE_TYPE_UNDEAD)
-        return true;
 
     // Special-case handling for Vezax's Aura of Despair.
     static constexpr uint32 SPELL_AURA_OF_DESPAIR_1 = 62692;
@@ -11074,14 +11061,6 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
             speed = min_speed;
     }
 
-    if (IsPlayer())
-    {
-        if (AuraEffect const* stoneform = GetAuraEffect(Acore::Racials::Stoneform, EFFECT_2))
-            AddPct(speed, stoneform->GetAmount());
-        if (AuraEffect const* quickness = GetAuraEffect(Acore::Racials::Quickness, EFFECT_1))
-            AddPct(speed, quickness->GetAmount());
-    }
-
     SetSpeed(mtype, speed, forced);
 }
 
@@ -11575,8 +11554,8 @@ uint32 Unit::GetCreatureType() const
         SpellShapeshiftFormEntry const* ssEntry = sSpellShapeshiftFormStore.LookupEntry(form);
         if (ssEntry && ssEntry->creatureType > 0)
             return ssEntry->creatureType;
-
-        return getRace(true) == RACE_UNDEAD_PLAYER ? CREATURE_TYPE_UNDEAD : CREATURE_TYPE_HUMANOID;
+        else
+            return CREATURE_TYPE_HUMANOID;
     }
     else
         return ToCreature()->GetCreatureTemplate()->type;
@@ -12015,7 +11994,6 @@ void Unit::SetHealth(uint32 val)
     if (IsPlayer())
     {
         Player* player = ToPlayer();
-        Acore::Racials::UpdateHealthBonus(*player);
         if (player->NeedSendSpectatorData())
             ArenaSpectator::SendCommand_UInt32Value(FindMap(), GetGUID(), "CHP", val);
 
@@ -12075,8 +12053,6 @@ void Unit::SetMaxHealth(uint32 val)
 
     if (val < health)
         SetHealth(val);
-    else if (Player* player = ToPlayer())
-        Acore::Racials::UpdateHealthBonus(*player);
 }
 
 void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, bool fromRegenerate /* = false */)

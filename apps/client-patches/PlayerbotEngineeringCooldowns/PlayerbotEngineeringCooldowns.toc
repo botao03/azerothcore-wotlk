@@ -1,5 +1,0 @@
-## Interface: 30300
-## Title: Playerbot Engineering Cooldowns
-## Notes: Displays the full reduced cooldown for Gnome engineering items on Playerbot.
-
-PlayerbotEngineeringCooldowns.lua

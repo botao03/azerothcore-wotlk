@@ -13,6 +13,7 @@
 # special files which must ignore whitespace
 *.patch  whitespace=-trailing-space eol=lf
 *.diff   whitespace=-trailing-space eol=lf
+deploy/fresh-server/synthiqbots.patch -text !eol
 
 # Standard to msysgit
 *.doc    diff=astextplain

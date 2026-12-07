@@ -8,15 +8,15 @@
 
 | 内容 | 来源 |
 | --- | --- |
-| 服务器核心与本部署目录 | `botao03/azerothcore-wotlk` 的 `codex/personal-changes` 分支 |
+| 服务器核心与本部署目录 | `botao03/azerothcore-wotlk` 的 `codex/agentplayer` 分支 |
 | 机器人模块 | `botao03/mod-playerbots` 的 `codex/personal-changes` 分支 |
+| SynthiqBots | `synthiq-ai/synthiqbots` 的 `7c1d5ff22b8139b393485b356af60c2f669e65fd` |
 | 玩家中心网站 | `botao03/azerothcore-playerbot-website` |
 | 世界内容快照 | `botao03/azerothcore-playerbot-database` |
 | 官方客户端数据仓库 fork | `botao03/client-data`，上游 `wowgaming/client-data` |
 
-世界快照与游戏代码起点 `5e907e93fd264ea08ca994da3247190267f90c26`、
-模块 `57213ca7d909e36ee9f2940f8c0e68e5e31669d8` 配套。
-本部署目录的后续提交没有改变该起点的游戏代码。
+世界快照以核心 `5e907e93fd264ea08ca994da3247190267f90c26` 和
+Playerbots `57213ca7d909e36ee9f2940f8c0e68e5e31669d8` 为起点。启动时数据库更新器会应用后续更新。
 
 ## 1. 获取源码
 
@@ -24,14 +24,20 @@
 以下命令在该目录运行。把模块放在核心的 `modules/mod-playerbots`，不能只下载核心。
 
 ```sh
-git clone --branch codex/personal-changes https://github.com/botao03/azerothcore-wotlk.git core
+git clone --branch codex/agentplayer https://github.com/botao03/azerothcore-wotlk.git core
 git clone --branch codex/personal-changes https://github.com/botao03/mod-playerbots.git core/modules/mod-playerbots
-git -C core/modules/mod-playerbots checkout 57213ca7d909e36ee9f2940f8c0e68e5e31669d8
+git -C core/modules/mod-playerbots checkout 4c5183adc6bbcb5018c22c2c3d3264722208394d
+git -c core.autocrlf=false clone https://github.com/synthiq-ai/synthiqbots.git core/modules/mod-ollama-chat
+git -C core/modules/mod-ollama-chat -c core.autocrlf=false checkout 7c1d5ff22b8139b393485b356af60c2f669e65fd
+git -C core/modules/mod-ollama-chat -c core.whitespace=cr-at-eol apply ../../deploy/fresh-server/synthiqbots.patch
 git clone https://github.com/botao03/azerothcore-playerbot-website.git website
 git clone https://github.com/botao03/azerothcore-playerbot-database.git database
 ```
 
-`mod-bot-minds` 已包含在核心源码中，不用再下载上游完整版模块。
+使用带有账号伙伴功能的玩家中心（`website/bot_control.py`）时，在该网站仓库应用
+`core/deploy/fresh-server/website-companion-actions.patch`，让新组队会话使用完整的伙伴动作列表。
+
+SynthiqBots 使用 `mod-ollama-chat` 作为模块目录名。补丁接入网站保存的千问密钥，并适配此分支的核心接口。
 
 ## 2. 安装依赖并在目标系统编译
 
@@ -105,7 +111,7 @@ python core/deploy/fresh-server/configure.py --server-root server --source-root 
 server/bin/dbimport -c server/etc/dbimport.conf
 ```
 
-dbimport 初始化 auth、characters 和适用的数据库更新。
+dbimport 初始化 auth、characters 和适用的数据库更新，包括 SynthiqBots 的角色库表。
 将 `database/realm.example.sql` 中的地址改成新电脑地址，再在新的 `playerbot_auth` 库执行。
 本机测试可以保留 127.0.0.1，世界端口保持 8086，与配置一致。
 
@@ -142,10 +148,17 @@ python manage.py run
 
 以当前区服 GM 等级 >= 3 的新账号登录网站，在“机器人对话设置”重新填写 API key。
 网站会创建新的私有状态目录，游戏模块读取该目录中的密钥文件。
-`BotMinds.MemoryFile` 指向新 `server/run/`，聊天记忆从空白开始。
+`OllamaChat.Qwen.ApiKeyFile` 指向这个文件。SynthiqBots 会在每次千问请求时读取当前密钥。
+在 `server/etc/modules/mod_ollama_chat.conf` 的 `OllamaChat.Gateway.WhitelistAccountIds` 中填入允许对话的游戏账号 ID，
+多个 ID 用逗号分隔。重启服务后用密语联系在线 Playerbot。默认同时最多有两个被唤起的高级机器人。
+
+千问可以查询机器人的状态、金币、背包、装备、技能、宠物、任务和附近环境。常用动作包括跟随、待命、
+移动、攻击玩家选中的敌对生物、施法、拾取、任务互动和控制宠物。由队伍中的控制者发出动作指令。
+邀请机器人入队后，可以密语“离我远点”“停止跳舞”，或在选中一个敌对生物后说“攻击我选中的目标”。
+中文回复按客户端语言使用简体或繁体。任务和物品采用游戏数据库中对应语言的名称，缺少对应译名时显示原名。
+启用的工具见 `OllamaChat.Gateway.AllowedTools`。拍卖、交易、邮寄、公会管理和服务器管理需要另行配置。
 
 ## 不需要迁移的内容
 
 旧 auth/characters 库、旧 playerbots 库的运行记录、数据库备份、实际配置密码、
 API key、网站会话、聊天记忆、日志、PID 文件、FIFO、虚拟环境和原电脑构建目录均不上传。
-原服务的源码目录和运行目录保持原状，只有新增的部署目录被提交。

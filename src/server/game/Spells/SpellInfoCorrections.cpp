@@ -18,7 +18,6 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "GameGraveyard.h"
-#include "RacialSpells.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 
@@ -40,110 +39,6 @@ inline void ApplySpellFix(std::initializer_list<uint32> spellIds, void(*fix)(Spe
 void SpellMgr::LoadSpellInfoCorrections()
 {
     uint32 oldMSTime = getMSTime();
-
-    ApplySpellFix({ Acore::Racials::WillOfTheForsaken, Acore::Racials::BloodFuryAttack,
-        Acore::Racials::BloodFuryHybrid, Acore::Racials::BloodFurySpell, Acore::Racials::EveryManForHimself,
-        Acore::Racials::EngineeringSpecialization, Acore::Racials::Shadowmeld }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->Attributes = SPELL_ATTR0_PASSIVE;
-        spellInfo->AttributesEx = 0;
-        spellInfo->AttributesEx2 = 0;
-        spellInfo->AttributesEx3 = SPELL_ATTR3_ONLY_ON_PLAYER;
-        spellInfo->AttributesEx4 = 0;
-        spellInfo->CategoryEntry = nullptr;
-        spellInfo->Dispel = DISPEL_NONE;
-        spellInfo->RecoveryTime = 0;
-        spellInfo->CategoryRecoveryTime = 0;
-        spellInfo->StartRecoveryTime = 0;
-        spellInfo->StartRecoveryCategory = 0;
-        spellInfo->InterruptFlags = 0;
-        spellInfo->AuraInterruptFlags = 0;
-        spellInfo->TargetAuraStateNot = 0;
-        spellInfo->DurationEntry = nullptr;
-        spellInfo->SpellVisual = {};
-        SpellEntry passive{};
-        passive.Effect[EFFECT_0] = SPELL_EFFECT_APPLY_AURA;
-        passive.EffectApplyAuraName[EFFECT_0] = SPELL_AURA_DUMMY;
-        passive.EffectImplicitTargetA[EFFECT_0] = TARGET_UNIT_CASTER;
-        for (uint8 index = 0; index < MAX_SPELL_EFFECTS; ++index)
-            spellInfo->Effects[index] = SpellEffectInfo(&passive, spellInfo, index);
-    });
-
-    ApplySpellFix({ Acore::Racials::Regeneration }, [](SpellInfo* spellInfo)
-    {
-        // The effects each add one die point. Combat keeps 40% of the 5x rate.
-        spellInfo->Effects[EFFECT_0].BasePoints = 399;
-        spellInfo->Effects[EFFECT_1].BasePoints = 39;
-    });
-
-    ApplySpellFix({ Acore::Racials::Endurance }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->Effects[EFFECT_0].ApplyAuraName = SPELL_AURA_MOD_INCREASE_HEALTH_PERCENT;
-        spellInfo->Effects[EFFECT_0].BasePoints = 19;
-    });
-
-    ApplySpellFix({ Acore::Racials::ArcaneTorrentEnergy, Acore::Racials::ArcaneTorrentMana,
-        Acore::Racials::ArcaneTorrentRunic }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->RecoveryTime = 5 * MINUTE * IN_MILLISECONDS;
-        spellInfo->Effects[EFFECT_1].Effect = SPELL_EFFECT_ENERGIZE_PCT;
-        spellInfo->Effects[EFFECT_1].BasePoints = 99;
-    });
-
-    ApplySpellFix({ Acore::Racials::Stoneform }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->Attributes = SPELL_ATTR0_ALLOW_WHILE_MOUNTED;
-        spellInfo->AttributesEx = SPELL_ATTR1_ALLOW_WHILE_STEALTHED;
-        spellInfo->AttributesEx2 = SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS;
-        spellInfo->AttributesEx5 = 0;
-        spellInfo->AttributesCu |= SPELL_ATTR0_CU_POSITIVE;
-        spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(21);
-        spellInfo->RecoveryTime = MINUTE * IN_MILLISECONDS;
-        spellInfo->StartRecoveryCategory = 133;
-        spellInfo->StartRecoveryTime = IN_MILLISECONDS;
-
-        auto& armor = spellInfo->Effects[EFFECT_0];
-        armor.ApplyAuraName = SPELL_AURA_MOD_RESISTANCE_PCT;
-        armor.BasePoints = 9;
-        armor.MiscValue = SPELL_SCHOOL_MASK_NORMAL;
-        auto& combatSpeed = spellInfo->Effects[EFFECT_1];
-        combatSpeed.ApplyAuraName = SPELL_AURA_MELEE_SLOW;
-        combatSpeed.BasePoints = -21;
-        combatSpeed.MiscValue = 0;
-        auto& movementSpeed = spellInfo->Effects[EFFECT_2];
-        movementSpeed.ApplyAuraName = SPELL_AURA_DUMMY;
-        movementSpeed.BasePoints = -21;
-        movementSpeed.MiscValue = 0;
-    });
-
-    ApplySpellFix({ Acore::Racials::Quickness }, [](SpellInfo* spellInfo)
-    {
-        constexpr AuraType auras[] = { SPELL_AURA_MOD_CRIT_PCT, SPELL_AURA_DUMMY, SPELL_AURA_MELEE_SLOW };
-        for (uint8 index = 0; index < MAX_SPELL_EFFECTS; ++index)
-        {
-            auto& effect = spellInfo->Effects[index];
-            effect.Effect = SPELL_EFFECT_APPLY_AURA;
-            effect.ApplyAuraName = auras[index];
-            effect.TargetA = SpellImplicitTargetInfo(TARGET_UNIT_CASTER);
-            effect.DieSides = 0;
-            effect.BasePoints = 0;
-        }
-    });
-
-    ApplySpellFix({ Acore::Racials::ShadowmeldStealth, Acore::Racials::BloodFuryBonus,
-        Acore::Racials::EveryManForHimselfBonus }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->AttributesCu |= SPELL_ATTR0_CU_AURA_CANNOT_BE_SAVED;
-    });
-
-    ApplySpellFix({ Acore::Racials::GiftOfTheNaaruWarrior, Acore::Racials::GiftOfTheNaaruPaladin,
-        Acore::Racials::GiftOfTheNaaruHunter, Acore::Racials::GiftOfTheNaaruPriest,
-        Acore::Racials::GiftOfTheNaaruDeathKnight, Acore::Racials::GiftOfTheNaaruShaman,
-        Acore::Racials::GiftOfTheNaaruMage }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->RecoveryTime = 5 * MINUTE * IN_MILLISECONDS;
-        spellInfo->Effects[EFFECT_0].TargetB = SpellImplicitTargetInfo(TARGET_UNIT_CASTER_AREA_RAID);
-    });
 
     ApplySpellFix({
         467,    // Thorns (Rank 1)
@@ -3981,6 +3876,12 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->AttributesEx7 |= SPELL_ATTR7_CAN_CAUSE_INTERRUPT;
     });
 
+    // Shadowmeld
+    ApplySpellFix({ 58984 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx3 |= SPELL_ATTR3_ONLY_ON_PLAYER;
+    });
+
     // Flare activation speed
     ApplySpellFix({ 1543 }, [](SpellInfo* spellInfo)
     {
@@ -5288,6 +5189,7 @@ void SpellMgr::LoadSpellInfoCorrections()
 
     ApplySpellFix({
         42292,  // PvP Trinket
+        59752,  // Every Man for Himself
         19574,  // Bestial Wrath
         34471   // The Beast Within
         }, [](SpellInfo* spellInfo)

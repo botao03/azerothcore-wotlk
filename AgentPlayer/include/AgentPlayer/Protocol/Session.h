@@ -33,6 +33,7 @@ struct SessionDescription
     std::string AdapterVersion;
     std::string GameRuleset;
     ClockMode Clock = ClockMode::Realtime;
+    std::string EventCursor;
 };
 }
 

@@ -304,12 +304,6 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
         return;
     }
 
-    if (!Player::IsRaceClassAllowedForCreation(createInfo->Race, createInfo->Class))
-    {
-        SendCharCreate(CHAR_CREATE_RESTRICTED_RACECLASS);
-        return;
-    }
-
     // prevent character creating Expansion race without Expansion account
     if (raceEntry->expansion > Expansion())
     {

@@ -25,6 +25,8 @@ struct ModelResponse
     std::string Content;
     std::uint64_t InputTokens = 0;
     std::uint64_t OutputTokens = 0;
+    std::uint64_t ReasoningTokens = 0;
+    std::uint64_t DurationMs = 0;
 };
 
 class IModelProvider

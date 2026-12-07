@@ -1,0 +1,10 @@
+{
+  "action_id": "hunt-three-001",
+  "capability": "wow.skill.hunt_creatures",
+  "arguments": {
+    "count": 3,
+    "name": "蓬毛幼狼",
+    "radius": 30
+  },
+  "timeout_ms": 180000
+}

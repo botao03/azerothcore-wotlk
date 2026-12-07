@@ -38,6 +38,7 @@ enum AllSpellHook
     ALLSPELLHOOK_ON_CAST,
     ALLSPELLHOOK_ON_PREPARE,
     ALLSPELLHOOK_ON_IS_AURA_EXCLUSIVE_BY_SPECIFIC_WITH,
+    ALLSPELLHOOK_ON_FINISHED,
     ALLSPELLHOOK_END
 };
 
@@ -106,6 +107,9 @@ public:
     virtual void OnSpellCast(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) { }
 
     virtual void OnSpellPrepare(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) { }
+
+    // Called once when Spell::finish transitions to FINISHED; cancellation uses OnSpellCastCancel.
+    virtual void OnSpellFinished(Spell* /*spell*/, bool /*ok*/) { }
 };
 
 // Compatibility for old scripts

@@ -1,0 +1,13 @@
+{
+  "action_id": "gather-001",
+  "target": {
+    "map_id": 0,
+    "instance_id": 0,
+    "x": -8900,
+    "y": 550,
+    "z": 95
+  },
+  "tolerance": 2,
+  "start_within_ms": 3000,
+  "timeout_ms": 30000
+}

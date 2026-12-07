@@ -30,21 +30,16 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
-#include "RacialSpells.h"
 #include "ScriptMgr.h"
 #include "SkillDiscovery.h"
 #include "SpellAuraEffects.h"
-#include "SpellAuras.h"
 #include "SpellMgr.h"
-#include "Timer.h"
 #include "UpdateFieldFlags.h"
 #include "Vehicle.h"
 #include "Weather.h"
 #include "WeatherMgr.h"
 #include "WorldState.h"
 #include "WorldStatePackets.h"
-#include <algorithm>
-#include <optional>
 
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
 //  however, for some reasons removing it would cause a damn linking issue
@@ -54,28 +49,6 @@
 
 // Zone Interval should be 1 second
 constexpr auto ZONE_UPDATE_INTERVAL = 1000;
-
-namespace
-{
-struct RacialRuntimeState : DataMap::Base
-{
-    int32 healthBonus = 0;
-    std::optional<TimePoint> shadowmeldStationarySince;
-    std::optional<TimePoint> shadowmeldEndsAt;
-    time_t lastQuicknessUpdate = 0;
-
-    void RecordShadowmeldMovement(Player const& player)
-    {
-        shadowmeldStationarySince.reset();
-        if (!shadowmeldEndsAt && player.HasAura(Acore::Racials::ShadowmeldStealth))
-            shadowmeldEndsAt = GameTime::Now() + Seconds(1);
-    }
-};
-
-std::string const RacialStateKey = "racial-spells";
-
-void UpdateNightElfRacials(Player& player, time_t now);
-}
 
 void Player::Update(uint32 p_time)
 {
@@ -104,10 +77,6 @@ void Player::Update(uint32 p_time)
     SetMustDelayTeleport(false);
 
     time_t now = GameTime::GetGameTime().count();
-
-    Acore::Racials::UpdateHealthBonus(*this);
-    if (getRace(true) == RACE_NIGHTELF)
-        UpdateNightElfRacials(*this, now);
 
     UpdatePvPFlag(now);
     UpdateFFAPvPFlag(now);
@@ -641,122 +610,6 @@ void Player::UpdateDefense()
     if (UpdateSkill(SKILL_DEFENSE,
                     sWorld->getIntConfig(CONFIG_SKILL_GAIN_DEFENSE)))
         UpdateDefenseBonusesMod(); // update dependent from defense skill part
-}
-
-int32 Acore::Racials::GetHealthBonus(Player const& player)
-{
-    auto const* state = player.CustomData.Get<RacialRuntimeState>(RacialStateKey);
-    return state ? state->healthBonus : 0;
-}
-
-void Acore::Racials::UpdateHealthBonus(Player& player)
-{
-    uint8 const race = player.getRace(true);
-    if ((race != RACE_ORC && race != RACE_HUMAN) || !player.CanModifyStats())
-        return;
-
-    int32 stacks = 0;
-    if (player.IsAlive() && player.GetHealth() && player.GetMaxHealth())
-    {
-        constexpr uint64 healthThreshold = 50;
-        constexpr uint64 healthPerStack = 10;
-        uint64 const maxHealth = player.GetMaxHealth();
-        uint64 const health = uint64(player.GetHealth()) * 100;
-        if (health < healthThreshold * maxHealth)
-            stacks = std::min<int32>(1 + (healthThreshold * maxHealth - health) / (healthPerStack * maxHealth),
-                HealthBonusMaxStacks);
-        if (stacks && !(race == RACE_HUMAN ? player.HasActiveSpell(EveryManForHimself) :
-            player.HasActiveSpell(BloodFuryAttack) || player.HasActiveSpell(BloodFuryHybrid) ||
-            player.HasActiveSpell(BloodFurySpell)))
-            stacks = 0;
-    }
-
-    int32 const bonus = stacks * HealthBonusPerStack;
-    if (race == RACE_ORC && bonus != GetHealthBonus(player))
-    {
-        player.CustomData.GetDefault<RacialRuntimeState>(RacialStateKey)->healthBonus = bonus;
-        player.UpdateAttackPowerAndDamage();
-        player.UpdateAttackPowerAndDamage(true);
-        player.UpdateSpellDamageAndHealingBonus();
-    }
-
-    if (!player.IsInWorld())
-        return;
-
-    uint32 const status = race == RACE_HUMAN ? EveryManForHimselfBonus : BloodFuryBonus;
-    Aura const* aura = player.GetAura(status, player.GetGUID());
-    if (stacks)
-    {
-        if (!aura || aura->GetStackAmount() != stacks)
-            player.SetAuraStack(status, &player, stacks);
-    }
-    else if (aura)
-        player.RemoveAurasDueToSpell(status, player.GetGUID());
-}
-
-namespace
-{
-void UpdateNightElfRacials(Player& player, time_t now)
-{
-    using namespace Acore::Racials;
-    static thread_local time_t lastChecked = 0;
-    static thread_local bool isNight = false;
-    if (lastChecked != now)
-    {
-        lastChecked = now;
-        int const hour = Acore::Time::TimeBreakdown(now).tm_hour;
-        isNight = hour >= 18 || hour < 6;
-    }
-
-    auto* state = player.CustomData.GetDefault<RacialRuntimeState>(RacialStateKey);
-    if (state->lastQuicknessUpdate != now)
-    {
-        state->lastQuicknessUpdate = now;
-        if (AuraEffect* crit = player.GetAuraEffect(Quickness, EFFECT_0))
-            crit->ChangeAmount(isNight ? 0 : QuicknessBonus);
-        if (AuraEffect* movement = player.GetAuraEffect(Quickness, EFFECT_1))
-            movement->ChangeAmount(isNight ? QuicknessBonus : 0);
-        if (AuraEffect* haste = player.GetAuraEffect(Quickness, EFFECT_2))
-            haste->ChangeAmount(isNight ? QuicknessBonus : 0);
-    }
-
-    if (!isNight || !player.HasActiveSpell(Shadowmeld) || !player.IsAlive() || player.IsInCombat() ||
-        player.getStandState() != UNIT_STAND_STATE_STAND || player.IsMounted() || player.IsInFlight() ||
-        player.IsInWater() || player.GetVehicleBase() || player.IsNonMeleeSpellCast(false) ||
-        player.HasUnitState(UNIT_STATE_LOST_CONTROL) || player.HasAuraState(AURA_STATE_FAERIE_FIRE))
-    {
-        state->shadowmeldStationarySince.reset();
-        state->shadowmeldEndsAt.reset();
-        player.RemoveAurasDueToSpell(ShadowmeldStealth);
-        return;
-    }
-
-    bool const moving = player.isMoving() || !player.IsStopped();
-    if (moving)
-        state->RecordShadowmeldMovement(player);
-
-    TimePoint const tick = GameTime::Now();
-    if (state->shadowmeldEndsAt && tick >= *state->shadowmeldEndsAt)
-    {
-        state->shadowmeldEndsAt.reset();
-        player.RemoveAurasDueToSpell(ShadowmeldStealth);
-    }
-
-    bool const stealthed = player.HasStealthAura();
-    if (moving || (stealthed && !state->shadowmeldEndsAt))
-    {
-        state->shadowmeldStationarySince.reset();
-        return;
-    }
-
-    if (!state->shadowmeldStationarySince)
-        state->shadowmeldStationarySince = tick;
-    else if (!stealthed && tick - *state->shadowmeldStationarySince >= Seconds(10))
-    {
-        state->shadowmeldStationarySince.reset();
-        player.CastSpell(&player, ShadowmeldStealth, true);
-    }
-}
 }
 
 void Player::UpdateRating(CombatRating cr)
@@ -1332,15 +1185,8 @@ void Player::UpdateSkillsToMaxSkillsForLevel()
 bool Player::UpdatePosition(float x, float y, float z, float orientation,
                             bool teleport)
 {
-    bool const trackShadowmeldMovement = getRace(true) == RACE_NIGHTELF &&
-        (teleport || GetPositionX() != x || GetPositionY() != y || GetPositionZ() != z);
     if (!Unit::UpdatePosition(x, y, z, orientation, teleport))
         return false;
-
-    // A short step can start and end between player updates.
-    if (trackShadowmeldMovement)
-        if (auto* state = CustomData.Get<RacialRuntimeState>(RacialStateKey))
-            state->RecordShadowmeldMovement(*this);
 
     // Update player zone if needed
     if (m_needZoneUpdate)

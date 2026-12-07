@@ -9,7 +9,9 @@
 
 首版使用 HTTP + JSON。逻辑方法可以映射为 HTTP 路由，事件采用有游标的有界读取。
 HTTP 客户端连接失败、超时和 HTTP 成功均不能直接决定游戏动作是否完成。
-WoW Adapter 可通过 MCP tools/call 调用本地 Bridge，保留 AIP 的 action_id 与业务字段。
+当前 P1 WoW Adapter 通过认证 `POST /mcp` 的私有 `agentplayer/*` JSON-RPC 方法调用 Bridge，
+将 `synthiq-agent/0.1` 映射为内部类型，保留 action_id 与 epoch。
+本阶段没有实现独立的 AIP HTTP 服务；下文仍是完整业务协议设计，具体可用范围见 [P1 使用说明](P1_MOVEMENT.md)。
 
 每个请求验证绑定到受信服务 Principal 的凭据，再检查允许的实例、ActorRef 与能力范围。
 消息里的 principal_id、playerGuid 或 actor_ref 只是引用，不能自行证明调用者拥有权限。

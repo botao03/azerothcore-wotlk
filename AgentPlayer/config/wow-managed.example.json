@@ -1,0 +1,36 @@
+{
+  "endpoint": "http://127.0.0.1:18790/mcp",
+  "binding_id": "wow-local-bot-123",
+  "game_instance_id": "wow-local",
+  "bot_guid": 123,
+  "player_guid": 789,
+  "http_timeout_ms": 4000,
+  "managed_capabilities": [
+    "wow.move_to",
+    "wow.follow",
+    "wow.stay",
+    "wow.walk",
+    "wow.face",
+    "wow.jump",
+    "wow.posture",
+    "wow.emote",
+    "wow.attack",
+    "wow.cast_spell",
+    "wow.leave_form",
+    "wow.cancel_aura",
+    "wow.inventory",
+    "wow.use_item",
+    "wow.duel_request",
+    "wow.duel_accept",
+    "wow.duel_cancel",
+    "wow.skill.hunt_creatures",
+    "wow.skill.buff_group"
+  ],
+  "model": {
+    "endpoint": "https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
+    "name": "qwen3.8-flash",
+    "enable_thinking": false,
+    "token_env": "AGENTPLAYER_MODEL_TOKEN",
+    "timeout_ms": 10000
+  }
+}

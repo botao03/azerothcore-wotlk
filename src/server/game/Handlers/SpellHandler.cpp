@@ -385,11 +385,16 @@ void WorldSession::HandleGameobjectReportUse(WorldPacket& recvPacket)
 
 void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
 {
+    CastSpellFromPacket(recvPacket, true);
+}
+
+SpellCastResult WorldSession::CastSpellFromPacket(WorldPacket& recvPacket, bool allowQueue, uint32* effectiveSpellId)
+{
     uint32 spellId;
     uint8  castCount, castFlags;
 
     if (recvPacket.empty())
-        return;
+        return SPELL_FAILED_BAD_TARGETS;
 
     recvPacket >> castCount >> spellId >> castFlags;
     TriggerCastFlags triggerFlag = TRIGGERED_NONE;
@@ -403,7 +408,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     if (mover != _player && mover->IsPlayer())
     {
         recvPacket.rfinish(); // prevent spam at ignore packet
-        return;
+        return SPELL_FAILED_NOT_IN_CONTROL;
     }
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -412,7 +417,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     {
         LOG_ERROR("network.opcode", "WORLD: unknown spell id {}", spellId);
         recvPacket.rfinish(); // prevent spam at ignore packet
-        return;
+        return SPELL_FAILED_NOT_KNOWN;
     }
 
     // fail if we are cancelling pending request
@@ -426,14 +431,14 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
             spell->SendCastResult(SPELL_FAILED_DONT_REPORT);
             spell->finish(false);
             recvPacket.rfinish(); // prevent spam at ignore packet
-            return;
+            return SPELL_FAILED_SPELL_IN_PROGRESS;
         }
     }
 
     // try queue spell if it can't be executed right now
     if (!_player->CanExecutePendingSpellCastRequest(spellInfo))
     {
-        if (_player->CanRequestSpellCast(spellInfo))
+        if (allowQueue && _player->CanRequestSpellCast(spellInfo))
         {
             WorldPacket packetCopy(recvPacket); // Copy the packet
             packetCopy.rpos(0); // Reset read position to the start of the buffer.
@@ -442,7 +447,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
                 spellInfo->GetCategory(),
                 std::move(packetCopy) // Move ownership of copied packet
             );
-            return;
+            return SPELL_CAST_OK;
         }
     }
 
@@ -479,7 +484,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
             */
 
             if (!allow)
-                return;
+                return SPELL_FAILED_NOT_KNOWN;
         }
     }
     else
@@ -495,7 +500,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
                         {
                             //cheater? kick? ban?
                             recvPacket.rfinish(); // prevent spam at ignore packet
-                            return;
+                            return SPELL_FAILED_NOT_KNOWN;
                         }
 
                         // at this point, player is a valid caster
@@ -508,7 +513,7 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
         {
             //cheater? kick? ban?
             recvPacket.rfinish(); // prevent spam at ignore packet
-            return;
+            return SPELL_FAILED_NOT_KNOWN;
         }
     }
 
@@ -523,20 +528,20 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
             && _player->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL)->m_spellInfo == spellInfo)
     {
         recvPacket.rfinish();
-        return;
+        return SPELL_FAILED_SPELL_IN_PROGRESS;
     }
 
     // can't use our own spells when we're in possession of another unit,
     if (_player->isPossessing())
     {
-        return;
+        return SPELL_FAILED_POSSESSED;
     }
 
     // pussywizard: HandleClientCastFlags calls HandleMovementOpcodes, which can result in pretty much anything. Caster not in map will crash at GetMap() for spell difficulty in Spell constructor.
     if (!mover->FindMap())
     {
         recvPacket.rfinish(); // prevent spam at ignore packet
-        return;
+        return SPELL_FAILED_NOT_HERE;
     }
 
     // auto-selection buff level base at target level (in spellInfo)
@@ -556,7 +561,9 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     sScriptMgr->ValidateSpellAtCastSpellResult(_player, mover, spell, oldSpellId, spellId);
 
     spell->m_cast_count = castCount;                       // set count of casts
-    spell->prepare(&targets);
+    if (effectiveSpellId)
+        *effectiveSpellId = spellInfo->Id;
+    return spell->prepare(&targets);
 }
 
 void WorldSession::HandleCancelCastOpcode(WorldPacket& recvPacket)

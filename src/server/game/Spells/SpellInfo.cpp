@@ -1816,9 +1816,13 @@ SpellCastResult SpellInfo::CheckTarget(WorldObject const* caster, WorldObject co
 
     //if (!(AttributesEx6 & SPELL_ATTR6_NO_AURA_LOG)
 
-    // Corpse targets still report a generic error if the owner's creature type does not match.
-    if (SpellCastResult result = CheckTargetCreatureTypeResult(unitTarget); result != SPELL_CAST_OK)
-        return unitTarget == target ? result : SPELL_FAILED_BAD_TARGETS;
+    if (!CheckTargetCreatureType(unitTarget))
+    {
+        if (target->IsPlayer())
+            return SPELL_FAILED_TARGET_IS_PLAYER;
+        else
+            return SPELL_FAILED_BAD_TARGETS;
+    }
 
     // check GM mode and GM invisibility - only for player casts (npc casts are controlled by AI) and negative spells
     if (unitTarget != caster && (caster->GetAffectingPlayer() || !IsPositive()) && unitTarget->IsPlayer())
@@ -1901,23 +1905,17 @@ SpellCastResult SpellInfo::CheckExplicitTarget(WorldObject const* caster, WorldO
 
 bool SpellInfo::CheckTargetCreatureType(Unit const* target) const
 {
-    return CheckTargetCreatureTypeResult(target) == SPELL_CAST_OK;
-}
-
-SpellCastResult SpellInfo::CheckTargetCreatureTypeResult(Unit const* target) const
-{
-    // Curse of Doom cannot target players.
+    // Curse of Doom & Exorcism: not find another way to fix spell target check :/
     if (SpellFamilyName == SPELLFAMILY_WARLOCK && GetCategory() == 1179)
-        return target->IsPlayer() ? SPELL_FAILED_TARGET_IS_PLAYER : SPELL_CAST_OK;
-
-    uint32 creatureTypeMask = target->GetCreatureTypeMask();
-    if (!TargetCreatureType || !creatureTypeMask || (creatureTypeMask & TargetCreatureType))
-        return SPELL_CAST_OK;
-
-    if (creatureTypeMask == (1u << (CREATURE_TYPE_UNDEAD - 1)))
-        return SPELL_FAILED_TARGET_IS_UNDEAD;
-
-    return target->IsPlayer() ? SPELL_FAILED_TARGET_IS_PLAYER : SPELL_FAILED_BAD_TARGETS;
+    {
+        // not allow cast at player
+        if (target->IsPlayer())
+            return false;
+        else
+            return true;
+    }
+    uint32 creatureType = target->GetCreatureTypeMask();
+    return !TargetCreatureType || !creatureType || (creatureType & TargetCreatureType);
 }
 
 SpellSchoolMask SpellInfo::GetSchoolMask() const
@@ -2451,6 +2449,7 @@ void SpellInfo::_LoadImmunityInfo()
                     case 19574: // Bestial Wrath
                     case 42292: // PvP trinket
                     case 46227: // Medallion of Immunity
+                    case 59752: // Every Man for Himself
                     case 53490: // Bullheaded
                     case 65547: // PvP Trinket
                     case 134946: // Supremacy of the Alliance

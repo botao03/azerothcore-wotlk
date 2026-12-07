@@ -512,7 +512,7 @@ public:
     void SendSpellStart();
     void SendSpellGo();
 
-    void SendSpellCooldown(WorldPacket* cooldownAdjustment = nullptr);
+    void SendSpellCooldown();
     void SendLogExecute();
     void ExecuteLogEffectTakeTargetPower(uint8 effIndex, Unit* target, uint32 PowerType, uint32 powerTaken, float gainMultiplier);
     void ExecuteLogEffectExtraAttacks(uint8 effIndex, Unit* victim, uint32 attCount);

@@ -39,6 +39,8 @@ struct Capability
     std::vector<std::string> Resources;
     CancellationMode Cancellation = CancellationMode::Unsupported;
     RetryPolicy Retry = RetryPolicy::NotRetryable;
+    std::string RuntimeEpoch = {};
+    std::string ArgumentBindingsJson = "{}";
 };
 }
 

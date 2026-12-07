@@ -7,7 +7,18 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+
+
+def merge_synthiqbots_config(source_root, overrides):
+    defaults = (source_root / 'modules/mod-ollama-chat/conf/mod_ollama_chat.conf.dist').read_text(encoding='utf-8')
+    option = re.compile(r'^([A-Za-z][A-Za-z0-9_.]*)[ \t]*=.*$', re.MULTILINE)
+    replacements = {match[1]: match[0] for match in option.finditer(overrides)}
+    unknown = replacements.keys() - set(option.findall(defaults))
+    if unknown:
+        raise SystemExit('Unknown SynthiqBots options: ' + ', '.join(sorted(unknown)))
+    return option.sub(lambda match: replacements.get(match[1], match[0]), defaults)
 
 
 def main():
@@ -36,6 +47,7 @@ def main():
         'MYSQL_EXECUTABLE': Path(mysql).resolve().as_posix(),
         'DB_HOST': args.db_host, 'DB_PORT': str(args.db_port),
         'DB_USER': args.db_user, 'DB_PASSWORD': password, 'DB_PREFIX': args.db_prefix,
+        'AGENT_BRIDGE_TOKEN': secrets.token_urlsafe(32),
     }
     if not password or any(any(c in value for c in '\r\n";') for value in values.values()):
         parser.error('Values must be nonempty and cannot contain quotes, semicolons or line breaks.')
@@ -49,6 +61,8 @@ def main():
             content = content.replace('@' + key + '@', value)
         if re.search(r'@[A-Z_]+@', content):
             raise SystemExit('Unresolved template variable: ' + str(source))
+        if relative == Path('modules/mod_ollama_chat.conf'):
+            content = merge_synthiqbots_config(args.source_root.resolve(), content)
         pending[target] = content
     website_config = args.website_root.resolve() / 'config.json'
     settings = json.loads((args.website_root / 'config.example.json').read_text(encoding='utf-8'))

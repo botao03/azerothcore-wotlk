@@ -1,0 +1,35 @@
+[worldserver]
+
+OllamaChat.Enable = 1
+OllamaChat.EnableWhisperReplies = 1
+OllamaChat.Qwen.ApiKeyFile = "@WEBSITE_ROOT@/state/playerbots-ai.json"
+
+OllamaChat.Gateway.Enable = 0
+OllamaChat.Gateway.Type = "synthiq"
+OllamaChat.Gateway.Url = "https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
+OllamaChat.Gateway.Model = "qwen3.8-flash"
+OllamaChat.Gateway.SystemPrompt = "你是游戏里的玩家机器人。用玩家使用的语言简短回答，通常一两句话。中文默认用简体，若系统指定了客户端字形则按该字形回复。使用常用字和普通标点，不用 emoji 或装饰符号。用工具核实游戏状态，仅在玩家明确要求时执行游戏动作。"
+OllamaChat.Gateway.WhitelistAccountIds = ""
+OllamaChat.Gateway.TriggerKeyword = ""
+OllamaChat.Gateway.AllowedChannels = "whisper,party"
+OllamaChat.Gateway.TimeoutSeconds = 15
+OllamaChat.Gateway.MaxConcurrentRequests = 1
+OllamaChat.Gateway.MaxHistory = 4
+OllamaChat.Gateway.EnableToolUse = 1
+OllamaChat.Gateway.MaxToolIterations = 2
+OllamaChat.Gateway.ToolFacadeGroups = "core,economy,gear,loot,pets,profession,progression,quests,raid"
+OllamaChat.Gateway.AllowedTools = "get_bot_state,get_inventory,get_zone_info,get_group,get_target,get_scene_snapshot,get_nearby_creatures,get_nearby_gameobjects,get_bot_attackers,get_bot_auras,get_bot_cooldowns,get_bot_spells,get_bot_stats,get_bot_gear,get_bot_talents,get_bot_glyphs,get_bot_pet,get_bot_stabled_pets,get_bot_loot_filter,get_bot_openables,get_bot_quests,get_bot_quest_log_extended,get_quest_details,find_nearby_quest_givers,find_trainer,find_vendor,find_innkeeper,find_flight_master,find_spirit_healer,find_stable_master,get_bot_home_location,get_bot_flight_destinations,get_bot_professions,get_bot_skills,get_bot_recipes,get_bot_trainable_spells,get_bot_achievements,get_bot_currencies,get_bot_reputations,get_active_world_events,get_bot_saved_instances,get_item_details,get_bot_gatherable_nodes,bot_list_strategies,get_bot_threat_table,get_bot_excluded_spells,get_bot_vendor_inventory,find_banker,find_spirit_guide,find_auctioneer,find_battlemaster,get_bot_battleground_status,bot_follow,bot_stay,bot_emote,bot_use_item,bot_cast,bot_attack_target,bot_stop_combat,bot_flee,bot_move_to,bot_set_stance,bot_set_range,bot_set_formation,bot_pet_command,bot_rti,bot_disperse,bot_accept_quest,bot_share_quest,bot_turn_in_quest,bot_loot_nearby,bot_revive_target,bot_combat_rez,bot_accept_resurrect_request,wow.duel_request,wow.duel_accept,wow.duel_cancel"
+OllamaChat.Gateway.OllamaClassifier.Enable = 0
+OllamaChat.Gateway.Promote.Enable = 0
+OllamaChat.Gateway.Promote.ChatTtlSec = 600
+OllamaChat.Gateway.Promote.MaxChatBots = 2
+OllamaChat.Gateway.Promote.PartyEnable = 0
+OllamaChat.Gateway.Promote.Channels = "whisper,party"
+
+OllamaChat.Mcp.Enable = 1
+OllamaChat.Mcp.BindAddress = "127.0.0.1"
+OllamaChat.Mcp.BearerToken = "@AGENT_BRIDGE_TOKEN@"
+OllamaChat.Mcp.AllowActionTools = 1
+OllamaChat.Tactical.Enable = 0
+OllamaChat.AgentBridge.Enable = 1
+OllamaChat.AgentBridge.Companions.Enable = 1

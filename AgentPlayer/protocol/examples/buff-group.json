@@ -1,0 +1,8 @@
+{
+  "action_id": "buff-group-001",
+  "capability": "wow.skill.buff_group",
+  "arguments": {
+    "spell_id": 1243
+  },
+  "timeout_ms": 180000
+}

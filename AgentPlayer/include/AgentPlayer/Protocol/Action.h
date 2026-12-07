@@ -49,12 +49,14 @@ struct ActionRequest
     std::string GuardsJson;
     std::string LatestStartAt;
     std::uint64_t MaxDurationMs = 0;
+    std::string RuntimeEpoch = {};
 };
 
 struct ActionRef
 {
     std::string ActionId;
     SessionContext Session;
+    std::string RuntimeEpoch = {};
 };
 
 struct ActionReceipt
@@ -65,6 +67,10 @@ struct ActionReceipt
     std::string EvidenceJson;
     std::string EffectsJson;
     std::optional<Error> Failure;
+    std::uint64_t CompletedGoals = 0;
+    std::uint64_t TotalGoals = 0;
+    std::uint64_t CurrentStep = 0;
+    std::uint64_t TotalSteps = 0;
 };
 
 struct CancellationReceipt

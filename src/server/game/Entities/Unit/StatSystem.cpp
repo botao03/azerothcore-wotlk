@@ -19,7 +19,6 @@
 #include "Creature.h"
 #include "Pet.h"
 #include "Player.h"
-#include "RacialSpells.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SpellAuraEffects.h"
@@ -169,12 +168,6 @@ void Player::ApplySpellPowerBonus(int32 amount, bool apply)
 {
     apply = _ModifyUInt32(apply, m_baseSpellPower, amount);
 
-    if (getRace(true) == RACE_ORC && Acore::Racials::GetHealthBonus(*this))
-    {
-        UpdateSpellDamageAndHealingBonus();
-        return;
-    }
-
     // For speed just update for client
     ApplyModUInt32Value(PLAYER_FIELD_MOD_HEALING_DONE_POS, amount, apply);
     for (int i = SPELL_SCHOOL_HOLY; i < MAX_SPELL_SCHOOL; ++i)
@@ -185,12 +178,6 @@ void Player::ApplySpellDamageBonus(int32 amount, bool apply)
 {
     apply = _ModifyUInt32(apply, m_baseSpellDamage, amount);
 
-    if (getRace(true) == RACE_ORC && Acore::Racials::GetHealthBonus(*this))
-    {
-        UpdateSpellDamageAndHealingBonus();
-        return;
-    }
-
     // For speed just update for client
     for (int i = SPELL_SCHOOL_HOLY; i < MAX_SPELL_SCHOOL; ++i)
         ApplyModInt32Value(PLAYER_FIELD_MOD_DAMAGE_DONE_POS + i, amount, apply);
@@ -199,12 +186,6 @@ void Player::ApplySpellDamageBonus(int32 amount, bool apply)
 void Player::ApplySpellHealingBonus(int32 amount, bool apply)
 {
     apply = _ModifyUInt32(apply, m_baseSpellHealing, amount);
-
-    if (getRace(true) == RACE_ORC && Acore::Racials::GetHealthBonus(*this))
-    {
-        UpdateSpellDamageAndHealingBonus();
-        return;
-    }
 
     // For speed just update for client
     ApplyModUInt32Value(PLAYER_FIELD_MOD_HEALING_DONE_POS, amount, apply);
@@ -534,8 +515,6 @@ void Player::UpdateAttackPowerAndDamage(bool ranged)
     }
 
     float attPowerMultiplier = GetPctModifierValue(unitMod, TOTAL_PCT) - 1.0f;
-    if (getRace(true) == RACE_ORC)
-        attPowerMultiplier = CalculatePct(1.0f + attPowerMultiplier, 100 + Acore::Racials::GetHealthBonus(*this)) - 1.0f;
 
     sScriptMgr->OnPlayerAfterUpdateAttackPowerAndDamage(this, level, base_attPower, attPowerMod, attPowerMultiplier, ranged);
     SetInt32Value(index, (uint32)base_attPower);            //UNIT_FIELD_(RANGED)_ATTACK_POWER field

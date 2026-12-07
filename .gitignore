@@ -6,7 +6,6 @@
 /conf/*
 !/conf/dist
 /modules/*
-!/modules/mod-bot-minds/
 !/modules/*.md
 !/modules/*.sh
 !/modules/CMakeLists.txt
@@ -50,6 +49,8 @@
 CMakeLists.txt.user
 *.bak
 *.patch
+!/deploy/fresh-server/synthiqbots.patch
+!/deploy/fresh-server/website-companion-actions.patch
 *.diff
 *.REMOTE.*
 *.BACKUP.*

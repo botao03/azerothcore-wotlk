@@ -50,6 +50,7 @@ class Quest;
 class SpellCastTargets;
 class Unit;
 class Warden;
+enum SpellCastResult : uint8;
 class WorldPacket;
 class WorldSocket;
 class AsynchPetSummon;
@@ -956,6 +957,7 @@ public:                                                 // opcodes handlers
     void HandleUseItemOpcode(WorldPacket& recvPacket);
     void HandleOpenItemOpcode(WorldPacket& recvPacket);
     void HandleCastSpellOpcode(WorldPacket& recvPacket);
+    SpellCastResult CastSpellFromPacket(WorldPacket& recvPacket, bool allowQueue, uint32* effectiveSpellId = nullptr);
     void HandleCancelCastOpcode(WorldPacket& recvPacket);
     void HandleCancelAuraOpcode(WorldPacket& recvPacket);
     void HandleCancelGrowthAuraOpcode(WorldPacket& recvPacket);

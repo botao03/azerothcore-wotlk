@@ -21,7 +21,6 @@
 #include "Battleground.h"
 #include "BattlegroundSA.h"
 #include "CharmInfo.h"
-#include "Chat.h"
 #include "CellImpl.h"
 #include "Common.h"
 #include "ConditionMgr.h"
@@ -40,7 +39,6 @@
 #include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
-#include "RacialSpells.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
@@ -812,18 +810,6 @@ void Spell::InitExplicitTargets(SpellCastTargets const& targets)
         }
     }
 
-    if (Player* caster = m_caster->ToPlayer(); caster && Acore::Racials::IsGiftOfTheNaaru(m_spellInfo->Id))
-    {
-        constexpr uint32 NPC_DRAENEI_SURVIVOR = 16483;
-        constexpr uint32 NPC_TAVARA = 17551;
-        constexpr uint32 NPC_DRAENEI_YOUNGLING = 17587;
-        Unit const* target = m_targets.GetUnitTarget();
-        if (!target || !target->IsCreature() ||
-            (target->GetEntry() != NPC_DRAENEI_SURVIVOR && target->GetEntry() != NPC_TAVARA &&
-                target->GetEntry() != NPC_DRAENEI_YOUNGLING))
-            m_targets.SetUnitTarget(caster);
-    }
-
     // check if spell needs dst target
     if (neededTargets & TARGET_FLAG_DEST_LOCATION)
     {
@@ -1357,21 +1343,6 @@ void Spell::SelectImplicitConeTargets(SpellEffIndex effIndex, SpellImplicitTarge
 
 void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTargetInfo const& targetType, uint32 effMask)
 {
-    if (Acore::Racials::IsGiftOfTheNaaru(m_spellInfo->Id))
-    {
-        if (Player* caster = m_caster->ToPlayer())
-        {
-            AddUnitTarget(caster, effMask);
-            if (Group* group = caster->GetGroup())
-                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-                    if (Player* member = ref->GetSource(); member && member != caster && caster->IsInMap(member) &&
-                        caster->InSamePhase(member) && member->IsAlive() &&
-                        caster->_IsValidAssistTarget(member, m_spellInfo))
-                        AddUnitTarget(member, effMask);
-            return;
-        }
-    }
-
     WorldObject* referer = nullptr;
     switch (targetType.GetReferenceType())
     {
@@ -4078,16 +4049,6 @@ void Spell::_cast(bool skipCheck)
         }
     }
 
-    if (m_spellInfo->Id == Acore::Racials::Stoneform && unitCaster && unitCaster->HasAura(Acore::Racials::Stoneform))
-    {
-        SendSpellCooldown();
-        unitCaster->RemoveAurasDueToSpell(Acore::Racials::Stoneform);
-        SendSpellGo();
-        finish(true);
-        SetExecutedCurrently(false);
-        return;
-    }
-
     if (modOwner)
         modOwner->SetSpellModTakingSpell(this, true);
 
@@ -4144,8 +4105,7 @@ void Spell::_cast(bool skipCheck)
             TakeReagents();
     }
 
-    WorldPacket cooldownAdjustment;
-    SendSpellCooldown(&cooldownAdjustment);
+    SendSpellCooldown();
 
     // CAST SPELL
     if (modOwner)
@@ -4157,9 +4117,6 @@ void Spell::_cast(bool skipCheck)
 
     // we must send smsg_spell_go packet before m_castItem delete in TakeCastItem()...
     SendSpellGo();
-
-    if (!cooldownAdjustment.empty())
-        unitCaster->ToPlayer()->SendDirectMessage(&cooldownAdjustment);
 
     bool resetAttackTimers = unitCaster && IsAutoActionResetSpell() && !m_spellInfo->HasAttribute(SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS);
     if (resetAttackTimers)
@@ -4562,7 +4519,7 @@ void Spell::_handle_finish_phase()
     }
 }
 
-void Spell::SendSpellCooldown(WorldPacket* cooldownAdjustment)
+void Spell::SendSpellCooldown()
 {
     Unit* unitCaster = m_caster->ToUnit();
     if (!unitCaster)
@@ -4609,8 +4566,7 @@ void Spell::SendSpellCooldown(WorldPacket* cooldownAdjustment)
         || HasTriggeredCastFlag(TRIGGERED_IGNORE_EFFECTS))
         return;
 
-    _player->AddSpellAndCategoryCooldowns(m_spellInfo, m_CastItem ? m_CastItem->GetEntry() : 0, this, false,
-        cooldownAdjustment);
+    _player->AddSpellAndCategoryCooldowns(m_spellInfo, m_CastItem ? m_CastItem->GetEntry() : 0, this);
 }
 
 void Spell::update(uint32 difftime)
@@ -4709,6 +4665,8 @@ void Spell::finish(bool ok)
     // never finishes and re-executes the spell every update tick
     m_spellState = SPELL_STATE_FINISHED;
 
+    sScriptMgr->OnSpellFinished(this, ok);
+
     // FindMap() check: pending spell events are destroyed after the caster has left the map,
     // where resolving a unit-summoned caster's owner through ObjectAccessor would assert
     if (Player* modOwner = m_caster->FindMap() ? m_caster->GetSpellModOwner() : nullptr)
@@ -4794,12 +4752,6 @@ void Spell::finish(bool ok)
 
 void Spell::WriteCastResultInfo(WorldPacket& data, Player* caster, SpellInfo const* spellInfo, uint8 castCount, SpellCastResult result, SpellCustomErrors customError)
 {
-    if (result == SPELL_FAILED_TARGET_IS_UNDEAD)
-    {
-        ChatHandler(caster->GetSession()).SendNotification("不能对亡灵生物释放");
-        result = SPELL_FAILED_DONT_REPORT;
-    }
-
     data << uint8(castCount);                               // single cast or multi 2.3 (0/1)
     data << uint32(spellInfo->Id);
     data << uint8(result);                                  // problem
@@ -6325,24 +6277,19 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
             return castResult;
     }
 
-    bool const isStoneform = m_spellInfo->Id == Acore::Racials::Stoneform;
-    if (HasTriggeredCastFlag(TRIGGERED_IGNORE_EFFECTS) && !isStoneform)
+    if (HasTriggeredCastFlag(TRIGGERED_IGNORE_EFFECTS))
     {
         return SPELL_CAST_OK;
     }
 
-    bool const ignoreCasterAuras = HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS) && !isStoneform;
     // Also check prevention types on triggered spells such as Hand of Protection during Bladestorm.
-    if (!ignoreCasterAuras || (m_spellInfo->PreventionType > SPELL_PREVENTION_TYPE_NONE &&
-        m_triggeredByAuraSpell && m_triggeredByAuraSpell.spellInfo->IsPositive()))
+    if (!HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS) ||
+        (m_spellInfo->PreventionType > SPELL_PREVENTION_TYPE_NONE && m_triggeredByAuraSpell &&
+            m_triggeredByAuraSpell.spellInfo->IsPositive()))
     {
-        castResult = CheckCasterAuras(ignoreCasterAuras);
+        castResult = CheckCasterAuras(HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_AURAS));
         if (castResult != SPELL_CAST_OK)
             return castResult;
-
-        if (isStoneform && unitCaster &&
-            unitCaster->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_CHARMED | UNIT_STATE_POSSESSED))
-            return SPELL_FAILED_CASTER_AURASTATE;
 
         // xinef: Enraged Regeneration: While this is active, the warrior is blocked from using abilities that trigger being enraged (which would do nothing and waste the cooldowns).
         if (unitCaster && m_spellInfo->Mechanic && m_spellInfo->IsSelfCast()
@@ -7233,9 +7180,10 @@ SpellCastResult Spell::CheckCasterAuras(bool preventionOnly) const
             else if (m_spellInfo->Effects[i].ApplyAuraName == SPELL_AURA_DISPEL_IMMUNITY)
                 dispel_immune |= SpellInfo::GetDispelMask(DispelType(m_spellInfo->Effects[i].MiscValue));
         }
-        // PvP trinkets, Bullheaded, Bestial Wrath and The Beast Within.
-        if (m_spellInfo->Id == 42292 || m_spellInfo->Id == 65547 || m_spellInfo->Id == 53490 ||
-            m_spellInfo->Id == 19574 || m_spellInfo->Id == 34471 || m_spellInfo->Id == 46227)
+        // PvP trinkets, Every Man for Himself, Bullheaded, Bestial Wrath and The Beast Within.
+        if (m_spellInfo->Id == 42292 || m_spellInfo->Id == 59752 || m_spellInfo->Id == 65547 ||
+            m_spellInfo->Id == 53490 || m_spellInfo->Id == 19574 || m_spellInfo->Id == 34471 ||
+            m_spellInfo->Id == 46227)
             mechanic_immune = IMMUNE_TO_MOVEMENT_IMPAIRMENT_AND_LOSS_CONTROL_MASK;
     }
 
@@ -8381,9 +8329,6 @@ CurrentSpellTypes Spell::GetCurrentContainer() const
 
 bool Spell::CheckEffectTarget(Unit const* target, uint32 eff) const
 {
-    if (target->IsPlayer() && Acore::Racials::IsGiftOfTheNaaru(m_spellInfo->Id))
-        return true;
-
     Unit* unitCaster = m_caster->ToUnit();
     switch (m_spellInfo->Effects[eff].ApplyAuraName)
     {

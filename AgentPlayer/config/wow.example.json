@@ -1,0 +1,8 @@
+{
+  "endpoint": "http://127.0.0.1:18790/mcp",
+  "binding_id": "wow-local-bot-123",
+  "game_instance_id": "wow-local",
+  "bot_guid": 123,
+  "player_guid": 789,
+  "http_timeout_ms": 4000
+}
